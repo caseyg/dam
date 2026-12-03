@@ -1,0 +1,242 @@
+import PlatformKit
+import SwiftUI
+
+struct MessageView: View {
+    let message: TranscriptMessage
+
+    var body: some View {
+        switch message.role {
+        case .user: userBubble
+        case .assistant: reply
+        }
+    }
+
+    private var userBubble: some View {
+        VStack(alignment: .trailing, spacing: 3) {
+            Text(message.text)
+                .padding(.horizontal, 12)
+                .padding(.vertical, 8)
+                .background(Color.accentColor.opacity(0.15), in: RoundedRectangle(cornerRadius: 16))
+                .opacity(message.unconfirmed ? 0.6 : 1)
+                .textSelection(.enabled)
+            if let status {
+                Text(status).font(.caption2).foregroundStyle(message.error == nil ? .secondary : .red)
+            }
+        }
+        .frame(maxWidth: .infinity, alignment: .trailing)
+    }
+
+    private var status: String? {
+        if let error = message.error { return "Not sent: \(error)" }
+        if message.unconfirmed { return "Sending" }
+        if message.queued { return "Queued" }
+        if message.steered { return "Sent into the running turn" }
+        return nil
+    }
+
+    private var reply: some View {
+        VStack(alignment: .leading, spacing: 8) {
+            ForEach(message.parts) { part in
+                switch part {
+                case .text(_, let text): MarkdownText(text: text)
+                case .thought(_, let text): ThoughtView(text: text)
+                case .tool(let call): ToolCallView(call: call)
+                case .plan(_, let entries): PlanView(entries: entries)
+                }
+            }
+            if message.stopped {
+                Label("Stopped", systemImage: "stop.circle").font(.caption).foregroundStyle(.secondary)
+            }
+            if let error = message.error {
+                Label(error, systemImage: "exclamationmark.triangle")
+                    .font(.callout)
+                    .foregroundStyle(.red)
+                    .padding(10)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .background(.red.opacity(0.08), in: RoundedRectangle(cornerRadius: 10))
+            }
+        }
+        .frame(maxWidth: .infinity, alignment: .leading)
+    }
+}
+
+/// Markdown as the reply streams: prose keeps inline styling, and fenced
+/// code goes into its own scrolling block. An unclosed fence at the end of a
+/// streaming reply is drawn as code.
+struct MarkdownText: View {
+    let text: String
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 8) {
+            ForEach(Array(Self.blocks(text).enumerated()), id: \.offset) { _, block in
+                if block.isCode {
+                    ScrollView(.horizontal, showsIndicators: false) {
+                        Text(block.text).font(.callout.monospaced()).textSelection(.enabled)
+                    }
+                    .padding(10)
+                    .background(Color(.secondarySystemBackground), in: RoundedRectangle(cornerRadius: 8))
+                } else {
+                    Text(Self.inline(block.text)).textSelection(.enabled)
+                }
+            }
+        }
+    }
+
+    static func inline(_ text: String) -> AttributedString {
+        let options = AttributedString.MarkdownParsingOptions(
+            interpretedSyntax: .inlineOnlyPreservingWhitespace)
+        return (try? AttributedString(markdown: text, options: options)) ?? AttributedString(text)
+    }
+
+    static func blocks(_ text: String) -> [(text: String, isCode: Bool)] {
+        var blocks: [(String, Bool)] = []
+        var current: [Substring] = []
+        var inCode = false
+        func flush() {
+            let joined = current.joined(separator: "\n")
+            let trimmed = inCode ? joined : joined.trimmingCharacters(in: .whitespacesAndNewlines)
+            if !trimmed.isEmpty { blocks.append((trimmed, inCode)) }
+            current = []
+        }
+        for line in text.split(separator: "\n", omittingEmptySubsequences: false) {
+            if line.trimmingCharacters(in: .whitespaces).hasPrefix("```") {
+                flush()
+                inCode.toggle()
+            } else {
+                current.append(line)
+            }
+        }
+        flush()
+        return blocks.map { (text: $0.0, isCode: $0.1) }
+    }
+}
+
+private struct ThoughtView: View {
+    let text: String
+    @State private var open = false
+
+    var body: some View {
+        DisclosureGroup(isExpanded: $open) {
+            Text(text).font(.callout).foregroundStyle(.secondary)
+                .frame(maxWidth: .infinity, alignment: .leading)
+        } label: {
+            Label("Thinking", systemImage: "brain").font(.caption).foregroundStyle(.secondary)
+        }
+    }
+}
+
+/// A tool call, collapsed to one line until opened.
+private struct ToolCallView: View {
+    let call: ToolCall
+    @State private var open = false
+
+    var body: some View {
+        DisclosureGroup(isExpanded: $open) {
+            VStack(alignment: .leading, spacing: 8) {
+                if let command = call.input?["command"]?.stringValue {
+                    Text(command).font(.caption.monospaced())
+                }
+                ForEach(Array(call.diffs.enumerated()), id: \.offset) { _, diff in
+                    DiffView(diff: diff)
+                }
+                if !call.output.isEmpty {
+                    ScrollView(.horizontal, showsIndicators: false) {
+                        Text(call.output.suffix(4000)).font(.caption.monospaced())
+                    }
+                }
+            }
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .padding(.top, 4)
+        } label: {
+            HStack(spacing: 6) {
+                if call.isRunning {
+                    ProgressView().controlSize(.mini)
+                } else {
+                    Image(systemName: call.failed ? "xmark.circle" : icon)
+                        .foregroundStyle(call.failed ? .red : .secondary)
+                }
+                Text(call.title).font(.subheadline).lineLimit(1).foregroundStyle(.primary)
+            }
+        }
+        .padding(.horizontal, 10)
+        .padding(.vertical, 6)
+        .background(Color(.secondarySystemBackground), in: RoundedRectangle(cornerRadius: 10))
+    }
+
+    private var icon: String {
+        switch call.kind {
+        case "read": return "doc.text"
+        case "edit": return "pencil"
+        case "delete": return "trash"
+        case "search": return "magnifyingglass"
+        case "execute": return "terminal"
+        case "fetch": return "globe"
+        case "think": return "brain"
+        default: return "wrench.and.screwdriver"
+        }
+    }
+}
+
+/// A file edit as removed and added lines. It shows the lines that differ at
+/// the start and end trimmed away, not a full line-by-line alignment.
+private struct DiffView: View {
+    let diff: ToolCall.Diff
+
+    var body: some View {
+        let (removed, added) = Self.changed(old: diff.oldText ?? "", new: diff.newText)
+        VStack(alignment: .leading, spacing: 2) {
+            Text(diff.path).font(.caption.weight(.semibold))
+            ScrollView(.horizontal, showsIndicators: false) {
+                VStack(alignment: .leading, spacing: 0) {
+                    ForEach(Array(removed.prefix(40).enumerated()), id: \.offset) { _, line in
+                        Text("- " + line).foregroundStyle(.red)
+                    }
+                    ForEach(Array(added.prefix(40).enumerated()), id: \.offset) { _, line in
+                        Text("+ " + line).foregroundStyle(.green)
+                    }
+                }
+                .font(.caption.monospaced())
+            }
+        }
+    }
+
+    static func changed(old: String, new: String) -> (removed: [Substring], added: [Substring]) {
+        var a = old.split(separator: "\n", omittingEmptySubsequences: false)[...]
+        var b = new.split(separator: "\n", omittingEmptySubsequences: false)[...]
+        while let x = a.first, let y = b.first, x == y {
+            a = a.dropFirst()
+            b = b.dropFirst()
+        }
+        while let x = a.last, let y = b.last, x == y {
+            a = a.dropLast()
+            b = b.dropLast()
+        }
+        return (Array(a), Array(b))
+    }
+}
+
+private struct PlanView: View {
+    let entries: [PlanEntry]
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 4) {
+            ForEach(Array(entries.enumerated()), id: \.offset) { _, entry in
+                HStack(alignment: .firstTextBaseline, spacing: 6) {
+                    Image(systemName: icon(entry.status)).foregroundStyle(.secondary)
+                    Text(entry.content)
+                        .strikethrough(entry.status == "completed")
+                        .foregroundStyle(entry.status == "completed" ? .secondary : .primary)
+                }
+                .font(.subheadline)
+            }
+        }
+    }
+
+    private func icon(_ status: String) -> String {
+        switch status {
+        case "completed": return "checkmark.circle.fill"
+        case "in_progress": return "circle.dotted"
+        default: return "circle"
+        }
+    }
+}

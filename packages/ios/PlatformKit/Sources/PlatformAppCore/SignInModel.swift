@@ -1,0 +1,126 @@
+import Foundation
+import Observation
+import PlatformKit
+
+/// Signing in to an install, and remembering it between launches.
+@MainActor
+@Observable
+public final class SignInModel {
+    public enum Phase {
+        case restoring
+        case signedOut
+        case contacting
+        /// Waiting for the person to approve the sign-in in a browser.
+        case approving(DeviceAuthorization)
+        case signedIn(Workspace)
+    }
+
+    public private(set) var phase: Phase = .restoring
+    public private(set) var error: String?
+    public var hostText: String
+
+    private let http: HTTPTransport
+    private let connector: WebSocketConnector
+    private let store: TokenStore
+    private let remembered: RememberedHost
+    private var credentials: Credentials?
+    private var attempt: Task<Void, Never>?
+
+    public init(
+        http: HTTPTransport = URLSessionHTTPTransport(),
+        connector: WebSocketConnector = URLSessionWebSocketConnector(),
+        store: TokenStore,
+        remembered: RememberedHost = RememberedHost()
+    ) {
+        self.http = http
+        self.connector = connector
+        self.store = store
+        self.remembered = remembered
+        hostText = remembered.value ?? ""
+    }
+
+    /// Picks up the last install's sign-in, if its tokens are still kept.
+    public func restore() async {
+        guard let host = remembered.value.flatMap(PlatformHost.init),
+            let tokens = store.load(host: host)
+        else {
+            phase = .signedOut
+            return
+        }
+        do {
+            try await enter(host: host, tokens: tokens)
+        } catch {
+            phase = .signedOut
+            self.error = describe(error)
+        }
+    }
+
+    public func signIn() {
+        guard let host = PlatformHost(hostText) else {
+            error = "Enter the address of your install."
+            return
+        }
+        error = nil
+        phase = .contacting
+        attempt?.cancel()
+        attempt = Task {
+            do {
+                let auth = AuthClient(host: host, http: http)
+                let config = try await auth.fetchConfig()
+                let endpoints = try await auth.discover(issuer: config.issuer)
+                let authorization = try await auth.startDeviceFlow(
+                    endpoints: endpoints, clientId: config.cliClientId)
+                phase = .approving(authorization)
+                let tokens = try await auth.pollForToken(
+                    endpoints: endpoints, clientId: config.cliClientId,
+                    authorization: authorization)
+                store.save(tokens, host: host)
+                remembered.value = host.baseURL.absoluteString
+                try await enter(host: host, tokens: tokens)
+            } catch is CancellationError {
+                phase = .signedOut
+            } catch {
+                phase = .signedOut
+                self.error = describe(error)
+            }
+        }
+    }
+
+    public func cancel() {
+        attempt?.cancel()
+        phase = .signedOut
+    }
+
+    public func signOut() async {
+        await credentials?.signOut()
+        credentials = nil
+        phase = .signedOut
+    }
+
+    private func enter(host: PlatformHost, tokens: TokenSet) async throws {
+        let auth = AuthClient(host: host, http: http)
+        let config = try await auth.fetchConfig()
+        let endpoints = try await auth.discover(issuer: config.issuer)
+        let credentials = Credentials(
+            host: host, auth: auth, store: store, endpoints: endpoints,
+            clientId: config.cliClientId, tokens: tokens)
+        self.credentials = credentials
+        phase = .signedIn(
+            Workspace(
+                host: host, http: http, connector: connector,
+                token: { try await credentials.accessToken() }))
+    }
+}
+
+/// The address of the install last signed in to.
+public final class RememberedHost: @unchecked Sendable {
+    private let defaults: UserDefaults
+    private let key = "platform.host"
+
+    public init(defaults: UserDefaults = .standard) { self.defaults = defaults }
+
+    public var value: String? {
+        get { defaults.string(forKey: key) }
+        set { defaults.set(newValue, forKey: key) }
+    }
+}

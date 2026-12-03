@@ -1,0 +1,128 @@
+import Foundation
+import Observation
+import PlatformKit
+
+/// Everything one signed-in install shows outside a Session: the Agents, the
+/// attention record, the pending approvals and the pins, kept fresh by the
+/// owner's live events.
+@MainActor
+@Observable
+public final class Workspace {
+    public let host: PlatformHost
+    public let api: PlatformAPI
+    let connector: WebSocketConnector
+    let token: TokenSource
+
+    public private(set) var agents: [Agent] = []
+    public private(set) var attention = AttentionList(items: [])
+    public private(set) var approvals: [Approval] = []
+    public private(set) var pins: [SessionPin] = []
+    public private(set) var hasLoaded = false
+    public private(set) var loadError: String?
+    /// Set when the server refuses the credentials, so the app signs out.
+    public private(set) var signedOut = false
+    public var agentFilter: String?
+
+    public init(
+        host: PlatformHost, http: HTTPTransport, connector: WebSocketConnector,
+        token: @escaping TokenSource
+    ) {
+        self.host = host
+        self.connector = connector
+        self.token = token
+        api = PlatformAPI(host: host, http: http, token: token)
+    }
+
+    public var feed: HomeFeed {
+        HomeFeed(
+            agents: agents, attention: attention, approvals: approvals, pins: pins,
+            agentFilter: agentFilter)
+    }
+
+    public var liveApprovals: [Approval] { approvals.filter { $0.isLive() } }
+
+    public func agent(_ id: String) -> Agent? { agents.first { $0.id == id } }
+
+    public func refresh() async {
+        do {
+            async let agents = api.agents()
+            async let attention = api.attention()
+            async let approvals = api.pendingApprovals()
+            async let pins = api.pins()
+            (self.agents, self.attention, self.approvals, self.pins) =
+                try await (agents, attention, approvals, pins)
+            loadError = nil
+            hasLoaded = true
+        } catch {
+            note(error)
+        }
+    }
+
+    /// Follows the owner's live events until cancelled, reconnecting with a
+    /// growing delay. An event carries no state, so each one re-reads.
+    public func followLiveEvents(
+        sleep: @Sendable (TimeInterval) async throws -> Void = { seconds in
+            try await Task.sleep(nanoseconds: UInt64(seconds * 1_000_000_000))
+        }
+    ) async {
+        var delay: TimeInterval = 1
+        while !Task.isCancelled && !signedOut {
+            let stream = LiveEventStream(host: host, connector: connector, token: token)
+            do {
+                for try await _ in stream.events() {
+                    delay = 1
+                    await refresh()
+                }
+            } catch {
+                note(error, quietly: true)
+            }
+            guard (try? await sleep(delay)) != nil else { return }
+            delay = min(delay * 2, 30)
+        }
+    }
+
+    public func answer(_ approval: Approval, with action: ApprovalAction) async {
+        do {
+            try await api.answer(approval, with: action)
+            approvals.removeAll { $0.id == approval.id }
+        } catch {
+            note(error)
+        }
+        await refresh()
+    }
+
+    public func setPinned(_ pinned: Bool, _ row: HomeFeed.Row) async {
+        do {
+            try await api.setPinned(
+                pinned, agentId: row.item.agentId, sessionId: row.item.sessionId)
+        } catch {
+            note(error)
+        }
+        await refresh()
+    }
+
+    private func note(_ error: Error, quietly: Bool = false) {
+        if (error as? AuthError) == .signedOut
+            || (error as? TRPCError)?.isUnauthorized == true
+        {
+            signedOut = true
+        } else if !quietly {
+            loadError = describe(error)
+        }
+    }
+}
+
+func describe(_ error: Error) -> String {
+    switch error {
+    case let error as TRPCError: return error.message
+    case let error as ACPError: return error.message
+    case AuthError.signedOut: return "Your sign-in has ended."
+    case AuthError.denied: return "The sign-in was refused."
+    case AuthError.expired: return "The sign-in code expired. Try again."
+    case AuthError.deviceFlowUnsupported:
+        return "This install does not allow device sign-in."
+    case AuthError.configUnavailable: return "That address is not an install of the platform."
+    case AuthError.server(let message): return message
+    default: return error.localizedDescription
+    }
+}
