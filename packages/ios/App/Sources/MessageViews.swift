@@ -20,7 +20,7 @@ struct MessageView: View {
                 .opacity(message.unconfirmed ? 0.6 : 1)
                 .textSelection(.enabled)
             if let status {
-                Text(status).font(.caption2).foregroundStyle(message.error == nil ? .secondary : .red)
+                Text(status).font(.caption2).foregroundStyle(message.error == nil ? Color.secondary : Color.red)
             }
         }
         .frame(maxWidth: .infinity, alignment: .trailing)
