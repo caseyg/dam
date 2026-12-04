@@ -72,6 +72,24 @@ public struct PlatformAPI: Sendable {
             as: JSONValue.self)
     }
 
+    /// Gives an Agent the character its avatar is drawn as, as the web does.
+    public func setAvatar(agentId: String, to character: AvatarCharacter) async throws {
+        try await trpc.mutation(
+            "agents.update", input: ["id": .string(agentId), "avatar": .string(character.rawValue)],
+            as: JSONValue.self)
+    }
+
+    /// The characters the owner unlocked on the Get started checklist, which
+    /// are the ones the web offers for an Agent.
+    public func unlockedAvatars() async throws -> [AvatarCharacter] {
+        struct Progress: Decodable {
+            struct Unlock: Decodable { let character: String }
+            let unlocks: [Unlock]
+        }
+        let progress: Progress = try await trpc.query("gettingStarted.progress")
+        return progress.unlocks.compactMap { AvatarCharacter(rawValue: $0.character) }
+    }
+
     // MARK: An Agent's files and artifacts
 
     /// One directory of the Agent's home; "" is the home itself.

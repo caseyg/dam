@@ -12,6 +12,13 @@ public enum AvatarCharacter: String, CaseIterable, Sendable {
         self = chosen.flatMap(AvatarCharacter.init(rawValue:)) ?? Self.hashed("\(owner)\n\(name)")
     }
 
+    /// The characters offered for an Agent: those unlocked, and the one it
+    /// shows already. With the unlocked ones unknown, every character.
+    public static func offered(unlocked: [AvatarCharacter]?, current: AvatarCharacter) -> [AvatarCharacter] {
+        guard let unlocked else { return allCases }
+        return allCases.filter { $0 == current || unlocked.contains($0) }
+    }
+
     static func hashed(_ seed: String) -> AvatarCharacter {
         var h: UInt32 = 0x811c_9dc5
         for unit in seed.utf16 {

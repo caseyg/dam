@@ -81,6 +81,26 @@ final class APITests: XCTestCase {
             ["id": "a1", "name": "Ops"])
     }
 
+    func testAvatarIsSavedAsTheWebSavesItAndUnlocksAreRead() async throws {
+        let http = FakeHTTP { request, _ in
+            request.url?.path.hasSuffix("gettingStarted.progress") == true
+                ? (200, #"{"result":{"data":{"unlocks":[{"character":"wave"},{"character":"nope"},{"character":"lens"}],"dismissed":false}}}"#)
+                : (200, #"{"result":{"data":null}}"#)
+        }
+        let api = PlatformAPI(host: testHost, http: http, token: { "tok" })
+
+        try await api.setAvatar(agentId: "a1", to: .tower)
+        let unlocked = try await api.unlockedAvatars()
+
+        XCTAssertEqual(http.requests[0].url?.path, "/api/trpc/agents.update")
+        XCTAssertEqual(
+            JSONValue.parse(String(decoding: http.requests[0].httpBody!, as: UTF8.self)),
+            ["id": "a1", "avatar": "tower"])
+        XCTAssertEqual(unlocked, [.wave, .lens])
+        XCTAssertEqual(AvatarCharacter.offered(unlocked: unlocked, current: .stack), [.stack, .wave, .lens])
+        XCTAssertEqual(AvatarCharacter.offered(unlocked: nil, current: .stack), AvatarCharacter.allCases)
+    }
+
     func testMutationPostsJSONAndMapsRefusal() async throws {
         let http = FakeHTTP { _, _ in
             (403, #"{"error":{"message":"Not yours","code":-32003,"data":{"code":"FORBIDDEN","httpStatus":403}}}"#)

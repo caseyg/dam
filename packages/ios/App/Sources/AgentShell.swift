@@ -22,6 +22,8 @@ struct AgentShell: View {
     /// The name being typed for an Agent, while it is renamed.
     @State private var renaming: String?
     @State private var renameError: String?
+    /// The Agent whose icon is being picked.
+    @State private var pickingIcon: Agent?
     /// The open thread's todos, and whether they are laid over it.
     @State private var plan: [PlanEntry] = []
     @State private var showingTodos = false
@@ -55,6 +57,7 @@ struct AgentShell: View {
         .background(Theme.sidebar.ignoresSafeArea())
         .tint(Theme.tint)
         .sheet(isPresented: $showingApprovals) { ApprovalsView(workspace: workspace) }
+        .sheet(item: $pickingIcon) { AvatarPicker(workspace: workspace, agent: $0) }
         .alert(
             "Rename agent",
             isPresented: Binding(get: { renaming != nil }, set: { if !$0 { renaming = nil } })
@@ -257,6 +260,7 @@ struct AgentShell: View {
                 }
             }
             Button("Rename", systemImage: "pencil") { renaming = agent.name }
+            Button("Change icon", systemImage: "face.smiling") { pickingIcon = agent }
         }
     }
 

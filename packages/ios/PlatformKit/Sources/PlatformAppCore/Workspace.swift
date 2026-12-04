@@ -190,6 +190,26 @@ public final class Workspace {
         return nil
     }
 
+    /// Gives an Agent another avatar. The new face shows at once and goes
+    /// back if the server refuses it. Returns what went wrong, if it did.
+    public func setAvatar(_ agent: Agent, to character: AvatarCharacter) async -> String? {
+        guard character != avatar(of: agent) else { return nil }
+        let before = agents
+        if let index = agents.firstIndex(where: { $0.id == agent.id }) {
+            agents[index] = Agent(
+                id: agent.id, name: agent.name, state: agent.state, error: agent.error,
+                avatar: character.rawValue)
+        }
+        do {
+            try await api.setAvatar(agentId: agent.id, to: character)
+        } catch {
+            agents = before
+            return (error as? TRPCError)?.message ?? error.localizedDescription
+        }
+        await refresh()
+        return nil
+    }
+
     public func answer(_ approval: Approval, with action: ApprovalAction) async {
         do {
             try await api.answer(approval, with: action)
