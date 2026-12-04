@@ -73,10 +73,17 @@ public final class SignInModel {
         attempt = Task {
             do {
                 let auth = AuthClient(host: host, http: http)
-                let config = try await auth.fetchConfig()
-                let endpoints = try await auth.discover(issuer: config.issuer)
-                let authorization = try await auth.startDeviceFlow(
-                    endpoints: endpoints, clientId: config.cliClientId)
+                // An install that does not answer says so after a short
+                // wait, instead of spinning for a minute.
+                let (config, endpoints, authorization) = try await Self.within(
+                    reachTimeout, of: host
+                ) {
+                    let config = try await auth.fetchConfig()
+                    let endpoints = try await auth.discover(issuer: config.issuer)
+                    let authorization = try await auth.startDeviceFlow(
+                        endpoints: endpoints, clientId: config.cliClientId)
+                    return (config, endpoints, authorization)
+                }
                 phase = .approving(authorization)
                 let tokens = try await auth.pollForToken(
                     endpoints: endpoints, clientId: config.cliClientId,
@@ -106,6 +113,26 @@ public final class SignInModel {
         let demo = DemoInstall()
         phase = .signedIn(
             Workspace(host: DemoInstall.host, http: demo, connector: demo, token: { "demo" }))
+    }
+
+    /// How long sign-in waits for the install to answer.
+    public var reachTimeout: TimeInterval = 12
+
+    private static func within<Value: Sendable>(
+        _ seconds: TimeInterval, of host: PlatformHost,
+        _ work: @escaping @Sendable () async throws -> Value
+    ) async throws -> Value {
+        try await withThrowingTaskGroup(of: Value.self) { group in
+            group.addTask { try await work() }
+            group.addTask {
+                try await Task.sleep(nanoseconds: UInt64(seconds * 1_000_000_000))
+                let name = host.baseURL.host ?? host.baseURL.absoluteString
+                throw AuthError.server(
+                    "\(name) did not answer. Check the address, and that this phone can reach it.")
+            }
+            defer { group.cancelAll() }
+            return try await group.next()!
+        }
     }
 
     public func cancel() {

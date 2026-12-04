@@ -20,7 +20,16 @@ struct SignInView: View {
                 }
             }
             .navigationTitle("Sign in")
+            // The sign-in page opens as soon as there is one to open.
+            .onChange(of: approvalURL) { _, url in
+                if let url { openURL(url) }
+            }
         }
+    }
+
+    private var approvalURL: URL? {
+        if case .approving(let authorization) = model.phase { return authorization.approvalURL }
+        return nil
     }
 
     @ViewBuilder private var address: some View {
@@ -67,7 +76,6 @@ struct SignInView: View {
         } footer: {
             Text("Approve the sign-in in your browser, then come back. This page finishes on its own.")
         }
-        .onAppear { openURL(authorization.approvalURL) }
         Section {
             HStack {
                 ProgressView()
