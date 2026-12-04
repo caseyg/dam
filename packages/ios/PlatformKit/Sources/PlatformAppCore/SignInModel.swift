@@ -114,10 +114,12 @@ public final class SignInModel {
     }
 
     public func signOut() async {
-        await credentials?.signOut()
+        // The screen changes now; the server hears about it behind it.
+        let leaving = credentials
         credentials = nil
         remembered.demo = false
         phase = .signedOut
+        if let leaving { Task.detached { await leaving.signOut() } }
     }
 
     /// Opens the workspace. What sign-in learned about the install is kept,

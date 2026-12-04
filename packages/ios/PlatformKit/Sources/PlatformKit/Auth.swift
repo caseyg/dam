@@ -290,10 +290,13 @@ public actor Credentials {
         }
     }
 
+    /// Forgets the sign-in on this device at once, then tells the server.
+    /// The server may be slow or out of reach, and signing out must not
+    /// wait for it.
     public func signOut() async {
+        store.clear(host: host)
         if let refreshToken = tokens.refreshToken {
             await auth.revoke(endpoints: endpoints, clientId: clientId, refreshToken: refreshToken)
         }
-        store.clear(host: host)
     }
 }
