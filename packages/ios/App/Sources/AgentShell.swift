@@ -437,7 +437,7 @@ private struct SectionTitle: View {
 
     var body: some View {
         Text(text)
-            .font(.footnote.weight(.semibold))
+            .font(.subheadline)
             .foregroundStyle(.secondary)
             .padding(.horizontal, 12)
             .padding(.top, 18)
@@ -532,7 +532,7 @@ private struct Overview: View {
                                         .foregroundStyle(.tertiary)
                                         .rotationEffect(.degrees(collapsed.contains(status) ? -90 : 0))
                                 }
-                                .font(.footnote.weight(.semibold))
+                                .font(.subheadline)
                                 .padding(.horizontal, 12)
                                 .padding(.top, 18)
                                 .padding(.bottom, 6)
@@ -591,7 +591,7 @@ private struct ThreadRow: View {
                         .font(.callout.weight(row.item.isUnread || row.status == .waiting ? .semibold : .regular))
                         .lineLimit(1)
                     Spacer(minLength: 8)
-                    Text(row.item.lastActivity, format: .relative(presentation: .numeric, unitsStyle: .narrow))
+                    Text(Self.age(row.item.lastActivity))
                         .font(.footnote)
                         .foregroundStyle(.tertiary)
                 }
@@ -601,5 +601,18 @@ private struct ThreadRow: View {
             }
         }
         .padding(.vertical, 1)
+    }
+
+    /// How long ago, in the fewest characters: now, 5m, 3h, 2d, 6w, 4mo.
+    static func age(_ date: Date, now: Date = Date()) -> String {
+        let minutes = Int(now.timeIntervalSince(date) / 60)
+        switch minutes {
+        case ..<1: return "now"
+        case ..<60: return "\(minutes)m"
+        case ..<(60 * 24): return "\(minutes / 60)h"
+        case ..<(60 * 24 * 14): return "\(minutes / (60 * 24))d"
+        case ..<(60 * 24 * 60): return "\(minutes / (60 * 24 * 7))w"
+        default: return "\(minutes / (60 * 24 * 30))mo"
+        }
     }
 }
