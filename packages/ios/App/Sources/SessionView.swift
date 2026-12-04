@@ -360,14 +360,25 @@ private struct Composer: View {
                 Text(error).font(.caption).foregroundStyle(.red).padding(.horizontal, 8)
             }
             HStack(alignment: .bottom, spacing: 8) {
-                TextField(
-                    model.isWorking ? "Queue a message" : "Message", text: $model.draft,
-                    axis: .vertical
-                )
-                .lineLimit(1...6)
-                .focused(composing)
-                .padding(.leading, 16)
-                .padding(.vertical, 13)
+                VStack(alignment: .leading, spacing: 0) {
+                    TextField(
+                        model.isWorking ? "Queue a message" : "Message", text: $model.draft,
+                        axis: .vertical
+                    )
+                    .lineLimit(1...6)
+                    .focused(composing)
+                    .padding(.leading, 16)
+                    .padding(.vertical, 13)
+                    if let menu = model.modelMenu {
+                        ModelMenuButton(menu: menu) { pair in
+                            Task { await model.choose(pair) }
+                        }
+                        .padding(.leading, 16)
+                        .padding(.bottom, 11)
+                        .transition(.opacity)
+                    }
+                }
+                .animation(.smooth(duration: 0.2), value: model.modelMenu == nil)
 
                 // While the agent works, Stop takes Send's place until there
                 // is text to queue.
@@ -418,6 +429,80 @@ private struct Composer: View {
 
     private func send() {
         Task { await model.send() }
+    }
+}
+
+/// The model the Agent's chats run on, under the message. One menu, with a
+/// submenu each for the model, the provider and the harness's own settings.
+private struct ModelMenuButton: View {
+    let menu: ModelMenu
+    let choose: (SessionPair) -> Void
+
+    var body: some View {
+        Menu {
+            Menu {
+                Picker("Model", selection: modelPick) {
+                    ForEach(menu.models) { Text(ModelMenu.label($0)).tag($0.name) }
+                }
+            } label: {
+                Text("Model")
+                Text(menu.model.map { ModelMenu.label($0) } ?? "Choose")
+            }
+            if menu.providers.count > 1 {
+                Menu {
+                    Picker("Provider", selection: providerPick) {
+                        ForEach(menu.providers) { Text($0.displayName).tag($0.connectionId) }
+                    }
+                } label: {
+                    Text("Provider")
+                    Text(menu.provider?.displayName ?? "")
+                }
+            }
+            ForEach(menu.settings) { option in
+                Menu {
+                    Picker(option.name, selection: pick(option)) {
+                        ForEach(option.choices, id: \.value) { Text($0.name).tag($0.value) }
+                    }
+                } label: {
+                    Text(option.name)
+                    Text(option.choices.first { $0.value == menu.value(of: option) }?.name ?? "")
+                }
+            }
+        } label: {
+            HStack(spacing: 4) {
+                Text(menu.title).lineLimit(1)
+                Image(systemName: "chevron.up.chevron.down").font(.system(size: 9, weight: .bold))
+            }
+            .font(.footnote.weight(.medium))
+            .foregroundStyle(.secondary)
+            .contentShape(Rectangle())
+        }
+        .menuOrder(.fixed)
+        .tint(.secondary)
+        .sensoryFeedback(.selection, trigger: menu.pair)
+        .accessibilityLabel("Model, \(menu.title)")
+    }
+
+    private var modelPick: Binding<String> {
+        Binding(
+            get: { menu.model?.name ?? "" },
+            set: { name in
+                if let model = menu.models.first(where: { $0.name == name }) { choose(menu.picking(model: model)) }
+            })
+    }
+
+    private var providerPick: Binding<String> {
+        Binding(
+            get: { menu.provider?.connectionId ?? "" },
+            set: { id in
+                if let provider = menu.providers.first(where: { $0.connectionId == id }) {
+                    choose(menu.picking(provider: provider))
+                }
+            })
+    }
+
+    private func pick(_ option: ModelCatalog.Option) -> Binding<String> {
+        Binding(get: { menu.value(of: option) ?? "" }, set: { choose(menu.picking($0, for: option)) })
     }
 }
 

@@ -115,6 +115,60 @@ public final class DemoInstall: HTTPTransport, WebSocketConnector, @unchecked Se
             ])
     }
 
+    // MARK: Models
+
+    private var pairs: [String: JSONValue] = [:]
+
+    private static let startingPair: JSONValue = [
+        "harness": "pi", "provider": "curvebender", "model": "curvebender/inkling-small-2",
+        "settings": ["thinking": "medium"],
+    ]
+
+    private static func model(_ alias: String, _ id: String) -> JSONValue {
+        ["name": .string("\(alias)/\(id)"), "upstreamId": .string(id), "harnesses": ["pi"]]
+    }
+
+    private static let catalog: JSONValue = [
+        "defaultHarness": "pi",
+        "modelRouter": true,
+        "harnesses": [
+            [
+                "name": "pi", "harnessConfig": true, "sessionModel": true,
+                "sessionSettings": ["thinking"],
+                "harnessConfigCatalog": [
+                    "options": [
+                        [
+                            "id": "thinking", "name": "Thinking", "category": "thought_level",
+                            "default": "medium",
+                            "choices": [
+                                ["value": "off", "name": "Off"], ["value": "low", "name": "Low"],
+                                ["value": "medium", "name": "Medium"], ["value": "high", "name": "High"],
+                            ],
+                        ]
+                    ]
+                ],
+            ]
+        ],
+        "providers": [
+            [
+                "connectionId": "curvebender", "alias": "curvebender", "template": "curvebender",
+                "displayName": "CurveBender", "status": "listed", "listedAt": .null, "harnesses": ["pi"],
+                "models": [
+                    model("curvebender", "inkling-small-2"), model("curvebender", "inkling-large-2"),
+                    model("curvebender", "claude-sonnet-5-5"),
+                ],
+            ],
+            [
+                "connectionId": "anthropic", "alias": "anthropic", "template": "anthropic",
+                "displayName": "Anthropic", "status": "listed", "listedAt": .null, "harnesses": ["pi"],
+                "models": [
+                    model("anthropic", "claude-fable-5-2"), model("anthropic", "claude-opus-5-5"),
+                    model("anthropic", "claude-sonnet-5-5"), model("anthropic", "claude-haiku-5-5"),
+                ],
+            ],
+        ],
+    ]
+
     // MARK: HTTP
 
     public func send(_ request: URLRequest) async throws -> (Data, HTTPURLResponse) {
@@ -201,6 +255,17 @@ public final class DemoInstall: HTTPTransport, WebSocketConnector, @unchecked Se
         case "files.volume":
             return ["freeBytes": .double(7.4e9), "totalBytes": .double(1e10), "full": false]
         case "artifactLibrary.list": return []
+        case "connections.agentCatalog": return Self.catalog
+        case "harnessConfig.sessionPair": return pairs[agentId ?? ""] ?? Self.startingPair
+        case "harnessConfig.rememberSessionPair":
+            var pair = input
+            if case .object(var object) = pair {
+                object["agentId"] = nil
+                object["kind"] = nil
+                pair = .object(object)
+            }
+            pairs[agentId ?? ""] = pair
+            return .object([:])
         default: return nil
         }
     }

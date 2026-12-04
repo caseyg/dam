@@ -34,6 +34,9 @@ public final class SessionModel {
     public private(set) var outbox: [OutboxItem] = []
     public private(set) var permissions: [PermissionRequest] = []
     public private(set) var sendError: String?
+    /// What the composer's model menu offers; nil until the Agent's models
+    /// are known.
+    public private(set) var modelMenu: ModelMenu?
     public var draft = ""
 
     private let workspace: Workspace
@@ -87,6 +90,7 @@ public final class SessionModel {
         guard !isOpen else { return }
         isOpen = true
         restoreSaved()
+        Task { [weak self] in await self?.loadModelMenu() }
         await attempt()
         supervisor = Task { [weak self] in await self?.supervise() }
     }
@@ -346,6 +350,53 @@ public final class SessionModel {
         }
         saveOutbox()
         showOutbox()
+    }
+
+    // MARK: Model
+
+    private func loadModelMenu() async {
+        async let catalog = workspace.api.modelCatalog(agentId: agentId)
+        async let pair = workspace.api.sessionPair(agentId: agentId)
+        guard let catalog = try? await catalog else { return }
+        let menu = ModelMenu(catalog: catalog, pair: (try? await pair) ?? nil)
+        if !menu.isEmpty { modelMenu = menu }
+    }
+
+    /// Moves the Agent's chats to a pick from the model menu: saved as its
+    /// chat default, and taken up by this thread when it is open.
+    public func choose(_ pair: SessionPair) async {
+        guard var menu = modelMenu, pair != menu.pair else { return }
+        let previous = menu.pair
+        menu.pair = pair
+        modelMenu = menu
+        do {
+            try await workspace.api.remember(pair, agentId: agentId)
+        } catch {
+            menu.pair = previous
+            modelMenu = menu
+            sendError = "Could not change the model: \(describe(error))"
+            return
+        }
+        sendError = nil
+        guard let connection, let sessionId else { return }
+        do {
+            if let model = pair.model, model != previous?.model {
+                _ = try await connection.request(
+                    "_platform/session/pin_model",
+                    ["sessionId": .string(sessionId), "model": .string(model), "follows": .null])
+            }
+            let changed = (pair.settings ?? [:]).filter { previous?.settings?[$0.key] != $0.value }
+            if !changed.isEmpty {
+                _ = try await connection.request(
+                    "_platform/session/configure",
+                    [
+                        "sessionId": .string(sessionId),
+                        "settings": .object(changed.mapValues { .string($0) }), "follows": .null,
+                    ])
+            }
+        } catch {
+            sendError = "New threads will use it. This thread could not switch: \(describe(error))"
+        }
     }
 
     // MARK: Turn controls

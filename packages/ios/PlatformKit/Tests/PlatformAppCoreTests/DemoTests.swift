@@ -47,4 +47,41 @@ final class DemoTests: XCTestCase {
         let file = try await workspace.api.file(agentId: "scout", path: "todo.txt")
         XCTAssertEqual(file.content, "Done")
     }
+
+    func testTheModelMenuSwitchesModelProviderAndThinking() async throws {
+        let workspace = workspace(DemoInstall())
+        await workspace.refresh()
+        let model = SessionModel(workspace: workspace, agentId: "builder", sessionId: "export")
+        await model.open()
+        for _ in 0..<50 where model.modelMenu == nil {
+            try await Task.sleep(nanoseconds: 50_000_000)
+        }
+        var menu = try XCTUnwrap(model.modelMenu)
+        XCTAssertEqual(menu.title, "Inkling Small 2 · CurveBender")
+        XCTAssertEqual(menu.providers.map(\.displayName), ["CurveBender", "Anthropic"])
+        XCTAssertEqual(menu.settings.map(\.name), ["Thinking"])
+
+        await model.choose(menu.picking(model: menu.models[1]))
+        menu = try XCTUnwrap(model.modelMenu)
+        XCTAssertEqual(menu.title, "Inkling Large 2 · CurveBender")
+
+        // A provider without the model starts on its first.
+        await model.choose(menu.picking(provider: menu.providers[1]))
+        menu = try XCTUnwrap(model.modelMenu)
+        XCTAssertEqual(menu.title, "Claude Fable 5.2 · Anthropic")
+
+        await model.choose(menu.picking("high", for: menu.settings[0]))
+        XCTAssertNil(model.sendError)
+        model.close()
+
+        // The pick is the Agent's default, so the next thread opens on it.
+        let saved = try await workspace.api.sessionPair(agentId: "builder")
+        XCTAssertEqual(saved?.model, "anthropic/claude-fable-5-2")
+        XCTAssertEqual(saved?.settings?["thinking"], "high")
+    }
+
+    func testAModelKeepsItsNameAcrossProviders() {
+        XCTAssertEqual(ModelMenu.label(upstreamId: "claude-opus-5-5-20260101"), "Claude Opus 5.5")
+        XCTAssertEqual(ModelMenu.label(upstreamId: "openai/gpt-5-mini"), "GPT 5 Mini")
+    }
 }
