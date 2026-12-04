@@ -9,7 +9,7 @@ private let host = PlatformHost("https://install.example.com")!
 
 /// A scripted Agent: answers the handshake, replays one message on a load,
 /// and runs each prompt as an accepted, started and ended turn.
-private func scriptedAgent() -> FakeSocket {
+func scriptedAgent() -> FakeSocket {
     let socket = FakeSocket()
     socket.onSend = { socket, frame, _ in
         guard let frame, let id = frame["id"] else { return }
@@ -86,7 +86,7 @@ final class SessionModelTests: XCTestCase {
         model.draft = "  run the tests "
         await model.send()
 
-        XCTAssertEqual(model.sessionId, "new-1")
+        try await settle { model.sessionId == "new-1" }
         XCTAssertEqual(model.draft, "")
         try await settle { model.transcript.messages.count == 2 && !model.isWorking }
         XCTAssertEqual(model.transcript.messages.map(\.text), ["run the tests", "on it"])
@@ -135,8 +135,17 @@ final class SessionModelTests: XCTestCase {
             host: host, http: FakeHTTP { _, _ in (200, #"{"result":{"data":[]}}"#) },
             connector: Refusing(), token: { "tok" })
         let model = SessionModel(
-            workspace: space, agentId: "a1", sessionId: "s1", sleep: { _ in })
+            workspace: space, agentId: "a1", sessionId: "s1", sleep: { _ in
+                try await Task.sleep(nanoseconds: 60_000_000_000)
+            })
         await model.open()
-        guard case .failed = model.phase else { return XCTFail("expected a failure") }
+        guard case .offline = model.phase else { return XCTFail("expected to be offline") }
+        // Offline is not a dead end: the composer still takes a message.
+        model.draft = "hello"
+        XCTAssertTrue(model.canSend)
+        await model.send()
+        XCTAssertEqual(model.transcript.messages.map(\.text), ["hello"])
+        XCTAssertEqual(model.outbox.map(\.state), [.waiting])
+        model.close()
     }
 }

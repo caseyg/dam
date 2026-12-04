@@ -1,6 +1,6 @@
 import Foundation
 
-public enum AgentState: String, Sendable, Equatable {
+public enum AgentState: String, Codable, Sendable, Equatable {
     case starting
     case preparingWorkspace = "preparing_workspace"
     case running
@@ -16,7 +16,7 @@ public enum AgentState: String, Sendable, Equatable {
 
 /// The part of an Agent the app shows. The api-server's view holds far more;
 /// unknown fields are ignored so a newer server never breaks the list.
-public struct Agent: Decodable, Identifiable, Equatable, Sendable {
+public struct Agent: Codable, Identifiable, Equatable, Sendable {
     public let id: String
     public let name: String
     public let state: AgentState
@@ -43,7 +43,7 @@ public struct Agent: Decodable, Identifiable, Equatable, Sendable {
 
 /// One Session in the owner's attention record: enough to draw a row and to
 /// tell whether it is unread, without waking its Agent.
-public struct AttentionItem: Decodable, Identifiable, Equatable, Sendable {
+public struct AttentionItem: Codable, Identifiable, Equatable, Sendable {
     public let agentId: String
     public let sessionId: String
     public let mode: String
@@ -89,16 +89,28 @@ public struct AttentionItem: Decodable, Identifiable, Equatable, Sendable {
 }
 
 /// A question a sub-agent waits on, answered in the Session that started it.
-public struct OwnerQuestion: Decodable, Identifiable, Equatable, Sendable {
+public struct OwnerQuestion: Codable, Identifiable, Equatable, Sendable {
     public let id: String
     public let title: String
     public let text: String
     public let askedAt: String
     public let agentId: String
     public let sessionId: String?
+
+    public init(
+        id: String, title: String, text: String, askedAt: String, agentId: String,
+        sessionId: String?
+    ) {
+        self.id = id
+        self.title = title
+        self.text = text
+        self.askedAt = askedAt
+        self.agentId = agentId
+        self.sessionId = sessionId
+    }
 }
 
-public struct AttentionList: Decodable, Equatable, Sendable {
+public struct AttentionList: Codable, Equatable, Sendable {
     public let items: [AttentionItem]
     public let ownerQuestions: [OwnerQuestion]
 
@@ -117,7 +129,7 @@ public struct AttentionList: Decodable, Equatable, Sendable {
     }
 }
 
-public struct SessionPin: Decodable, Equatable, Sendable {
+public struct SessionPin: Codable, Equatable, Sendable {
     public let agentId: String
     public let sessionId: String
     public let pinnedAt: String
@@ -127,7 +139,7 @@ public struct SessionPin: Decodable, Equatable, Sendable {
 struct SessionPinList: Decodable { let pins: [SessionPin] }
 
 /// A decision that waits on the owner.
-public struct Approval: Decodable, Identifiable, Equatable, Sendable {
+public struct Approval: Codable, Identifiable, Equatable, Sendable {
     public let id: String
     public let type: String
     public let agentId: String

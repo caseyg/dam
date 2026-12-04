@@ -4,13 +4,13 @@ import FoundationNetworking
 #endif
 
 /// What `/api/auth/config` says about an install's Keycloak realm.
-public struct AuthConfig: Decodable, Equatable, Sendable {
+public struct AuthConfig: Codable, Equatable, Sendable {
     public let issuer: String
     public let clientId: String
     public let cliClientId: String
 }
 
-public struct OIDCEndpoints: Equatable, Sendable {
+public struct OIDCEndpoints: Codable, Equatable, Sendable {
     public let tokenEndpoint: URL
     public let deviceAuthorizationEndpoint: URL
     public let revocationEndpoint: URL?

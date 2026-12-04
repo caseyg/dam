@@ -100,16 +100,27 @@ Opening a Session wakes its Agent when it sleeps.
 ## What it does
 
 - Sign in to an install by its address.
-- Home: Sessions grouped as Needs you, Pinned, Working and Recent, filtered by Agent, with unread marks and pins.
-- Approvals: answer what waits on you, with only the answers each approval takes.
-- A Session: the transcript as it streams, tool calls collapsed to a line, thinking, plans and file edits.
+- One Agent at a time: the app opens on the Agent picked last, on its latest thread, or on a new-thread composer when it has none.
+- A drawer on the left (☰ or a swipe from the left edge): the Agents, recent threads across all of them, search, a New thread button and the account menu (install address, Approvals, Sign out). A dot marks an Agent with something waiting on you.
+- An overview on the right (the checklist button, or a swipe from the right edge): the Agent's threads grouped as Waiting on you, Working and Recent, each group collapsible with a count. A blue dot on the button means something waits on you.
+- A thread: the transcript as it streams, tool calls collapsed to a line, thinking, plans and file edits. Its pending approvals are answered inline, after its last message.
 - The composer: send, queue behind a running turn, send a queued prompt now, take one back, and stop.
-- Permission prompts answered in the Session.
-- New chat on any Agent.
+- Permission prompts answered in the thread.
+
+### Offline first
+
+Nothing waits on the network to draw:
+
+- The home feed (Agents, threads, approvals, pins) and the last 50 messages of the 40 most recent threads are kept in Application Support, per install. A thread shows its saved messages at once, then the live history replaces them.
+- The connection's state is a slim banner over the thread: Connecting, Waking the agent, or Offline · showing saved messages with Retry. It retries on its own with backoff (1 s up to 30 s), when the app comes to the front and when the network returns.
+- The composer always takes a message. Messages written before the Agent is reachable wait in a per-thread outbox, saved to disk, and go in order once it is. A message the runtime refused shows "Not sent · Tap to retry" and can be deleted; later messages wait behind it.
+- No duplicates: only messages never sent go out on their own. One whose connection closed mid-send is checked against the reloaded history (the runtime keeps each message under the id the app sent it with) and is marked as not sent if it is not there, never re-sent on its own (ADR-082).
 
 ## Not yet
 
-- Push notifications. An install has no sender for them, so the app is live only while open.
+- Push notifications. An install has no sender for them, so the app is live only while open, and a queued message waits until the app is opened again.
+- A new thread's first messages are kept in memory only until its Session exists on the runtime.
+- Signing out leaves the saved messages and feed on the device.
 - A browser sign-in with a redirect back to the app, which needs a Keycloak client of its own.
 - Older history than the newest tail, attachments, rewind and fork, chat forms.
 - Files, Git changes, terminals, schedules and Agent settings.

@@ -1,7 +1,7 @@
 import Foundation
 
-public struct ToolCall: Identifiable, Equatable, Sendable {
-    public struct Diff: Equatable, Sendable {
+public struct ToolCall: Identifiable, Codable, Equatable, Sendable {
+    public struct Diff: Codable, Equatable, Sendable {
         public let path: String
         public let oldText: String?
         public let newText: String
@@ -19,16 +19,23 @@ public struct ToolCall: Identifiable, Equatable, Sendable {
     public var failed: Bool { status == "failed" }
 }
 
-public struct PlanEntry: Equatable, Sendable {
+public struct PlanEntry: Codable, Equatable, Sendable {
     public let content: String
     public let status: String
 }
 
-public enum TranscriptPart: Identifiable, Equatable, Sendable {
+public enum TranscriptPart: Identifiable, Codable, Equatable, Sendable {
     case text(id: Int, String)
     case thought(id: Int, String)
     case tool(ToolCall)
     case plan(id: Int, [PlanEntry])
+
+    var number: Int? {
+        switch self {
+        case .text(let id, _), .thought(let id, _), .plan(let id, _): return id
+        case .tool: return nil
+        }
+    }
 
     public var id: String {
         switch self {
@@ -40,8 +47,8 @@ public enum TranscriptPart: Identifiable, Equatable, Sendable {
     }
 }
 
-public struct TranscriptMessage: Identifiable, Equatable, Sendable {
-    public enum Role: Sendable { case user, assistant }
+public struct TranscriptMessage: Identifiable, Codable, Equatable, Sendable {
+    public enum Role: String, Codable, Sendable { case user, assistant }
 
     public let id: String
     public let role: Role
@@ -108,12 +115,20 @@ public struct Transcript: Equatable, Sendable {
 
     /// Shows a prompt the person just sent, before the runtime confirms it.
     public mutating func addLocalPrompt(promptId: String, text: String) {
+        guard userIndex(promptId) == nil else { return }
         var message = TranscriptMessage(id: promptId, role: .user)
         message.parts = [.text(id: takePartId(), text)]
         message.unconfirmed = true
         message.sentHere = true
         message.promptId = promptId
         messages.append(message)
+    }
+
+    /// Marks a prompt the runtime is known to hold, for a runtime that
+    /// answered it without reporting delivery or echoing it.
+    public mutating func confirmLocalPrompt(promptId: String) {
+        guard let index = userIndex(promptId) else { return }
+        messages[index].unconfirmed = false
     }
 
     /// Marks a prompt that never reached the runtime.
@@ -135,6 +150,41 @@ public struct Transcript: Equatable, Sendable {
 
     public mutating func reset() {
         self = Transcript()
+    }
+
+    /// Shows a saved tail before the live history arrives. Nothing in it is
+    /// still running: the live load says what is.
+    public mutating func restore(_ saved: [TranscriptMessage]) {
+        self = Transcript()
+        messages = saved
+        for index in messages.indices { messages[index].streaming = false }
+        nextPartId = saved.flatMap(\.parts).compactMap(\.number).max() ?? 0
+    }
+
+    /// Puts a prompt that failed back to waiting, for a retry.
+    public mutating func retryLocalPrompt(promptId: String) {
+        guard let index = userIndex(promptId) else { return }
+        messages[index].error = nil
+        messages[index].unconfirmed = true
+    }
+
+    /// Takes a prompt the runtime never got out of the conversation.
+    public mutating func removeLocalPrompt(promptId: String) {
+        messages.removeAll { $0.role == .user && $0.id == promptId }
+    }
+
+    /// The newest messages, trimmed for keeping on disk: long tool output is
+    /// cut, since the live load brings it back in full.
+    public func tail(_ count: Int, maxOutput: Int = 2000) -> [TranscriptMessage] {
+        messages.suffix(count).map { message in
+            var message = message
+            message.parts = message.parts.map { part in
+                guard case .tool(var call) = part, call.output.count > maxOutput else { return part }
+                call.output = String(call.output.prefix(maxOutput)) + "\n…"
+                return .tool(call)
+            }
+            return message
+        }
     }
 
     // MARK: Frames

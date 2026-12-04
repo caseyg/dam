@@ -23,6 +23,7 @@ public final class SignInModel {
     private let connector: WebSocketConnector
     private let store: TokenStore
     private let remembered: RememberedHost
+    private let cache: LocalCache?
     private var credentials: Credentials?
     private var attempt: Task<Void, Never>?
 
@@ -30,12 +31,14 @@ public final class SignInModel {
         http: HTTPTransport = URLSessionHTTPTransport(),
         connector: WebSocketConnector = URLSessionWebSocketConnector(),
         store: TokenStore,
-        remembered: RememberedHost = RememberedHost()
+        remembered: RememberedHost = RememberedHost(),
+        cache: LocalCache? = nil
     ) {
         self.http = http
         self.connector = connector
         self.store = store
         self.remembered = remembered
+        self.cache = cache
         hostText = remembered.value ?? ""
     }
 
@@ -97,18 +100,27 @@ public final class SignInModel {
         phase = .signedOut
     }
 
+    /// Opens the workspace. What sign-in learned about the install is kept,
+    /// so a restart shows the saved home list without waiting on the network.
     private func enter(host: PlatformHost, tokens: TokenSet) async throws {
         let auth = AuthClient(host: host, http: http)
-        let config = try await auth.fetchConfig()
-        let endpoints = try await auth.discover(issuer: config.issuer)
+        let saved: SavedAuth
+        if let known = cache?.auth(host: host) {
+            saved = known
+        } else {
+            let config = try await auth.fetchConfig()
+            let endpoints = try await auth.discover(issuer: config.issuer)
+            saved = SavedAuth(endpoints: endpoints, clientId: config.cliClientId)
+            cache?.saveAuth(saved, host: host)
+        }
         let credentials = Credentials(
-            host: host, auth: auth, store: store, endpoints: endpoints,
-            clientId: config.cliClientId, tokens: tokens)
+            host: host, auth: auth, store: store, endpoints: saved.endpoints,
+            clientId: saved.clientId, tokens: tokens)
         self.credentials = credentials
         phase = .signedIn(
             Workspace(
                 host: host, http: http, connector: connector,
-                token: { try await credentials.accessToken() }))
+                token: { try await credentials.accessToken() }, cache: cache))
     }
 }
 

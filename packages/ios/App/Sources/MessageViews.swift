@@ -1,8 +1,12 @@
+import PlatformAppCore
 import PlatformKit
 import SwiftUI
 
 struct MessageView: View {
     let message: TranscriptMessage
+    /// The outbox entry of a message written here and not yet delivered.
+    var outbox: OutboxItem? = nil
+    var connected = true
 
     var body: some View {
         switch message.role {
@@ -17,16 +21,29 @@ struct MessageView: View {
                 .padding(.horizontal, 12)
                 .padding(.vertical, 8)
                 .background(Color.accentColor.opacity(0.15), in: RoundedRectangle(cornerRadius: 16))
-                .opacity(message.unconfirmed ? 0.6 : 1)
+                .opacity(message.unconfirmed || outbox != nil ? 0.6 : 1)
                 .textSelection(.enabled)
             if let status {
-                Text(status).font(.caption2).foregroundStyle(message.error == nil ? Color.secondary : Color.red)
+                Text(status).font(.caption2).foregroundStyle(failed ? Color.red : Color.secondary)
             }
         }
         .frame(maxWidth: .infinity, alignment: .trailing)
     }
 
+    private var failed: Bool { outbox?.state == .failed || message.error != nil }
+
     private var status: String? {
+        if let outbox {
+            switch outbox.state {
+            case .waiting: return connected ? "Sending" : "Will send when connected"
+            case .sending: return "Sending"
+            case .queued: return "Queued"
+            case .uncertain: return "Checking it arrived"
+            case .failed:
+                let reason = outbox.failure.map { ": \($0)" } ?? ""
+                return "Not sent\(reason) · Tap to retry"
+            }
+        }
         if let error = message.error { return "Not sent: \(error)" }
         if message.unconfirmed { return "Sending" }
         if message.queued { return "Queued" }

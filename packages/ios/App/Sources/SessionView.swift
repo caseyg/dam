@@ -1,21 +1,38 @@
+import Network
 import PlatformAppCore
 import PlatformKit
 import SwiftUI
 
+/// A thread to show: an existing one, or a new chat on an Agent.
+struct SessionRoute: Hashable {
+    let agentId: String
+    let sessionId: String?
+    let title: String
+}
+
+/// One thread. It never blocks on the network: the saved messages show at
+/// once, a slim banner says how the connection is doing, and the composer
+/// takes messages from the first frame.
 struct SessionView: View {
     let route: SessionRoute
+    let workspace: Workspace
     @State private var model: SessionModel
+    @State private var network = NetworkWatch()
     @FocusState private var composing: Bool
+    @Environment(\.scenePhase) private var scenePhase
 
     init(workspace: Workspace, route: SessionRoute) {
         self.route = route
+        self.workspace = workspace
         _model = State(
             initialValue: SessionModel(
-                workspace: workspace, agentId: route.agentId, sessionId: route.sessionId))
+                workspace: workspace, agentId: route.agentId, sessionId: route.sessionId,
+                title: route.title))
     }
 
     var body: some View {
         VStack(spacing: 0) {
+            if let banner { StatusBanner(banner: banner) { model.retryNow() } }
             transcript
             Divider()
             if !model.transcript.queue.isEmpty { QueueStrip(model: model) }
@@ -26,50 +43,145 @@ struct SessionView: View {
             }
             Composer(model: model, composing: $composing)
         }
-        .navigationTitle(route.title)
-        .navigationBarTitleDisplayMode(.inline)
         .task { await model.open() }
+        .onAppear { if route.sessionId == nil { composing = true } }
         .onDisappear { model.close() }
+        .onChange(of: scenePhase) { _, phase in if phase == .active { model.retryNow() } }
+        .onChange(of: network.online) { _, online in if online { model.retryNow() } }
+    }
+
+    private var banner: StatusBanner.Banner? {
+        let saved = !model.transcript.isEmpty
+        switch model.phase {
+        case .idle, .connecting: return .init(text: "Connecting…", busy: true)
+        case .waking: return .init(text: "Waking the agent…", busy: true)
+        case .offline:
+            return .init(
+                text: saved ? "Offline · showing saved messages" : "Can't reach the agent",
+                busy: false, retry: true)
+        case .ready: return model.showingSaved ? .init(text: "Updating…", busy: true) : nil
+        }
     }
 
     @ViewBuilder private var transcript: some View {
-        switch model.phase {
-        case .idle, .connecting:
-            ProgressView("Connecting").frame(maxHeight: .infinity)
-        case .waking:
-            ProgressView("Waking the agent").frame(maxHeight: .infinity)
-        case .failed(let reason):
-            ContentUnavailableView {
-                Label("Could not open the session", systemImage: "wifi.exclamationmark")
-            } description: {
-                Text(reason)
-            } actions: {
-                Button("Retry") { Task { await model.open() } }
-            }
-            .frame(maxHeight: .infinity)
-        case .ready:
-            ScrollViewReader { proxy in
-                ScrollView {
-                    LazyVStack(alignment: .leading, spacing: 14) {
-                        ForEach(model.transcript.messages) { message in
-                            MessageView(message: message).id(message.id)
-                        }
-                        if model.isWorking { WorkingLine().id("working") }
-                        Color.clear.frame(height: 1).id("end")
+        ScrollViewReader { proxy in
+            ScrollView {
+                LazyVStack(alignment: .leading, spacing: 14) {
+                    ForEach(model.transcript.messages) { message in
+                        bubble(message).id(message.id)
                     }
-                    .padding()
+                    if model.isWorking { WorkingLine().id("working") }
+                    approvals
+                    Color.clear.frame(height: 1).id("end")
                 }
-                .scrollDismissesKeyboard(.interactively)
-                .defaultScrollAnchor(.bottom)
-                .onChange(of: model.transcript.messages.last?.parts.count) {
-                    withAnimation(.easeOut(duration: 0.15)) { proxy.scrollTo("end", anchor: .bottom) }
-                }
-                .onChange(of: model.transcript.messages.count) {
-                    proxy.scrollTo("end", anchor: .bottom)
-                }
+                .padding()
+            }
+            .overlay { if model.transcript.isEmpty { emptyState } }
+            .scrollDismissesKeyboard(.interactively)
+            .defaultScrollAnchor(.bottom)
+            .onChange(of: model.transcript.messages.last?.parts.count) {
+                withAnimation(.easeOut(duration: 0.15)) { proxy.scrollTo("end", anchor: .bottom) }
+            }
+            .onChange(of: model.transcript.messages.count) {
+                proxy.scrollTo("end", anchor: .bottom)
             }
         }
     }
+
+    @ViewBuilder private func bubble(_ message: TranscriptMessage) -> some View {
+        let pending = message.role == .user ? model.outboxItem(message.id) : nil
+        MessageView(message: message, outbox: pending, connected: model.phase == .ready)
+            .contentShape(Rectangle())
+            .onTapGesture { if pending?.state == .failed { model.retry(message.id) } }
+            .contextMenu {
+                Button("Copy", systemImage: "doc.on.doc") { UIPasteboard.general.string = message.text }
+                if pending?.state == .failed {
+                    Button("Retry", systemImage: "arrow.clockwise") { model.retry(message.id) }
+                }
+                if pending?.state == .failed || pending?.state == .waiting {
+                    Button("Delete", systemImage: "trash", role: .destructive) {
+                        model.discard(message.id)
+                    }
+                }
+            }
+    }
+
+    @ViewBuilder private var emptyState: some View {
+        Group {
+            if route.sessionId == nil {
+                ContentUnavailableView(
+                    "New thread", systemImage: "bubble.left.and.text.bubble.right",
+                    description: Text("Write below. It's sent as soon as the agent is ready."))
+            } else if model.phase != .ready {
+                Text("Loading messages…").font(.subheadline).foregroundStyle(.secondary)
+            }
+        }
+        .allowsHitTesting(false)
+    }
+
+    /// The approvals this thread waits on, answerable here, after its
+    /// last message so they scroll with the conversation.
+    @ViewBuilder private var approvals: some View {
+        let pending = route.sessionId.map {
+            workspace.threads(agentId: route.agentId).approvals(sessionId: $0)
+        } ?? []
+        ForEach(pending) { approval in
+            ApprovalCard(approval: approval, agentName: "Waiting on you") { action in
+                await workspace.answer(approval, with: action)
+            }
+            .padding(12)
+            .background(.orange.opacity(0.08), in: RoundedRectangle(cornerRadius: 14))
+            .id("approval-\(approval.id)")
+        }
+    }
+}
+
+/// The connection's state in one line, above the conversation.
+struct StatusBanner: View {
+    struct Banner: Equatable {
+        var text: String
+        var busy: Bool
+        var retry = false
+    }
+
+    let banner: Banner
+    let retry: () -> Void
+
+    var body: some View {
+        HStack(spacing: 8) {
+            if banner.busy {
+                ProgressView().controlSize(.mini)
+            } else {
+                Image(systemName: "wifi.slash").foregroundStyle(.secondary)
+            }
+            Text(banner.text).foregroundStyle(.secondary)
+            Spacer()
+            if banner.retry { Button("Retry", action: retry).fontWeight(.semibold) }
+        }
+        .font(.footnote)
+        .padding(.horizontal)
+        .padding(.vertical, 6)
+        .frame(maxWidth: .infinity)
+        .background(.bar)
+        .transition(.move(edge: .top).combined(with: .opacity))
+    }
+}
+
+/// Whether the device has a network path, to retry the moment it returns.
+@Observable
+final class NetworkWatch {
+    var online = true
+    private let monitor = NWPathMonitor()
+
+    init() {
+        monitor.pathUpdateHandler = { [weak self] path in
+            let online = path.status == .satisfied
+            DispatchQueue.main.async { self?.online = online }
+        }
+        monitor.start(queue: DispatchQueue(label: "network-watch"))
+    }
+
+    deinit { monitor.cancel() }
 }
 
 private struct WorkingLine: View {

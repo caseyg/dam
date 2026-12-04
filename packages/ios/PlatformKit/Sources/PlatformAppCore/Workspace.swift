@@ -12,12 +12,15 @@ public final class Workspace {
     public let api: PlatformAPI
     let connector: WebSocketConnector
     let token: TokenSource
+    public let cache: LocalCache?
 
     public private(set) var agents: [Agent] = []
     public private(set) var attention = AttentionList(items: [])
     public private(set) var approvals: [Approval] = []
     public private(set) var pins: [SessionPin] = []
     public private(set) var hasLoaded = false
+    /// The list shown is the one saved last time, not yet refreshed.
+    public private(set) var showingSaved = false
     public private(set) var loadError: String?
     /// Set when the server refuses the credentials, so the app signs out.
     public private(set) var signedOut = false
@@ -25,12 +28,21 @@ public final class Workspace {
 
     public init(
         host: PlatformHost, http: HTTPTransport, connector: WebSocketConnector,
-        token: @escaping TokenSource
+        token: @escaping TokenSource, cache: LocalCache? = nil
     ) {
         self.host = host
         self.connector = connector
         self.token = token
+        self.cache = cache
         api = PlatformAPI(host: host, http: http, token: token)
+        if let saved = cache?.home(host: host) {
+            agents = saved.agents
+            attention = saved.attention
+            approvals = saved.approvals
+            pins = saved.pins
+            hasLoaded = true
+            showingSaved = true
+        }
     }
 
     public var feed: HomeFeed {
@@ -40,6 +52,11 @@ public final class Workspace {
     }
 
     public var liveApprovals: [Approval] { approvals.filter { $0.isLive() } }
+
+    /// One Agent's threads, grouped by status.
+    public func threads(agentId: String) -> AgentThreads {
+        AgentThreads(agentId: agentId, attention: attention, approvals: approvals, pins: pins)
+    }
 
     public func agent(_ id: String) -> Agent? { agents.first { $0.id == id } }
 
@@ -53,6 +70,12 @@ public final class Workspace {
                 try await (agents, attention, approvals, pins)
             loadError = nil
             hasLoaded = true
+            showingSaved = false
+            cache?.saveHome(
+                SavedHome(
+                    agents: self.agents, attention: self.attention, approvals: self.approvals,
+                    pins: self.pins, savedAt: Date()),
+                host: host)
         } catch {
             note(error)
         }

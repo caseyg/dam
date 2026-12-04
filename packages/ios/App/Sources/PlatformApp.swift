@@ -4,7 +4,7 @@ import SwiftUI
 
 @main
 struct PlatformApp: App {
-    @State private var signIn = SignInModel(store: KeychainTokenStore())
+    @State private var signIn = SignInModel(store: KeychainTokenStore(), cache: LocalCache.standard())
 
     var body: some Scene {
         WindowGroup {
@@ -24,7 +24,7 @@ struct RootView: View {
         case .signedOut, .contacting, .approving:
             SignInView(model: signIn)
         case .signedIn(let workspace):
-            HomeView(workspace: workspace, signOut: { Task { await signIn.signOut() } })
+            AgentShell(workspace: workspace, signOut: { Task { await signIn.signOut() } })
                 .onChange(of: workspace.signedOut) { _, ended in
                     if ended { Task { await signIn.signOut() } }
                 }
