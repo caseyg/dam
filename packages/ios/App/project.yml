@@ -11,7 +11,7 @@ settings:
   base:
     SWIFT_VERSION: "5.9"
     # The brand is a build setting, not code: override it per install.
-    APP_DISPLAY_NAME: Agents
+    APP_DISPLAY_NAME: DAM
     # The bundle ID is a build setting too; scripts/testflight.sh sets it with
     # --bundle-id. Only the app target reads it, not the package targets.
     APP_BUNDLE_ID: com.caseyagollan.dam

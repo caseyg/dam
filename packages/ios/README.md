@@ -81,7 +81,7 @@ The same API key and credentials file serve every app on the team; each app need
 `--bundle-id` sets the `APP_BUNDLE_ID` build setting, so set the app target's `PRODUCT_BUNDLE_IDENTIFIER: $(APP_BUNDLE_ID)` as `App/project.yml` does; without `--bundle-id` the project's own bundle ID is used.
 The app also needs a 1024×1024 app icon without alpha and `ITSAppUsesNonExemptEncryption` set in its Info.plist.
 `scripts/make-icon.swift` draws a placeholder icon: `swift scripts/make-icon.swift path/to/AppIcon.png D 3B5BDB`.
-The icon in `App/Resources/Assets.xcassets` is such a placeholder.
+This app's own icon is the "stack" agent character, drawn by `scripts/make-app-icon.swift`.
 
 The settings can also come from the environment: `TF_PROJECT_DIR`, `TF_SCHEME`, `TF_BUNDLE_ID`, `TF_BUILD_NUMBER`, and `ASC_ENV_FILE` for another credentials file.
 
