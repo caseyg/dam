@@ -125,11 +125,28 @@ public enum PlatformDate {
     /// fractional seconds.
     public static func parse(_ text: String?) -> Date? {
         guard let text else { return nil }
-        let fractional = ISO8601DateFormatter()
-        fractional.formatOptions = [.withInternetDateTime, .withFractionalSeconds]
-        if let date = fractional.date(from: text) { return date }
-        let plain = ISO8601DateFormatter()
-        plain.formatOptions = [.withInternetDateTime]
-        return plain.date(from: text)
+        // Lists sort and group by these dates on every draw, so each text is
+        // parsed once: building a formatter costs far more than a lookup.
+        if let known = parsed.object(forKey: text as NSString) { return known as Date }
+        guard let date = fractional.date(from: text) ?? plain.date(from: text) else { return nil }
+        parsed.setObject(date as NSDate, forKey: text as NSString)
+        return date
     }
+
+    // Both types are documented as safe to use from several threads.
+    private static let parsed: NSCache<NSString, NSDate> = {
+        let cache = NSCache<NSString, NSDate>()
+        cache.countLimit = 4096
+        return cache
+    }()
+    private static let fractional: ISO8601DateFormatter = {
+        let formatter = ISO8601DateFormatter()
+        formatter.formatOptions = [.withInternetDateTime, .withFractionalSeconds]
+        return formatter
+    }()
+    private static let plain: ISO8601DateFormatter = {
+        let formatter = ISO8601DateFormatter()
+        formatter.formatOptions = [.withInternetDateTime]
+        return formatter
+    }()
 }

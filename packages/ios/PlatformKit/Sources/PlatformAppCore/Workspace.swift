@@ -19,6 +19,8 @@ public final class Workspace {
     public private(set) var approvals: [Approval] = []
     public private(set) var pins: [SessionPin] = []
     public private(set) var hasLoaded = false
+    /// The signed-in user's id, which seeds the default avatar of an Agent.
+    public private(set) var owner: String
     /// The list shown is the one saved last time, not yet refreshed.
     public private(set) var showingSaved = false
     public private(set) var loadError: String?
@@ -34,6 +36,7 @@ public final class Workspace {
         self.connector = connector
         self.token = token
         self.cache = cache
+        owner = UserDefaults.standard.string(forKey: Self.ownerKey(host)) ?? ""
         api = PlatformAPI(host: host, http: http, token: token)
         if let saved = cache?.home(host: host) {
             agents = saved.agents
@@ -54,20 +57,72 @@ public final class Workspace {
     public var liveApprovals: [Approval] { approvals.filter { $0.isLive() } }
 
     /// One Agent's threads, grouped by status.
+    /// Grouped once per change of the lists, and again after a short while
+    /// so an approval that ran out of time leaves: views ask for this on
+    /// every draw, and grouping sorts every thread.
     public func threads(agentId: String) -> AgentThreads {
-        AgentThreads(agentId: agentId, attention: attention, approvals: approvals, pins: pins)
+        let now = Date()
+        if grouped.attention != attention || grouped.approvals != approvals || grouped.pins != pins
+            || now.timeIntervalSince(grouped.at) > 20
+        {
+            grouped = Grouped(attention: attention, approvals: approvals, pins: pins, at: now)
+        }
+        if let known = grouped.threads[agentId] { return known }
+        let threads = AgentThreads(
+            agentId: agentId, attention: attention, approvals: approvals, pins: pins, now: now)
+        grouped.threads[agentId] = threads
+        return threads
     }
+
+    /// The newest threads across every Agent, sorted once per change.
+    public func recentThreads(limit: Int) -> [AttentionItem] {
+        _ = threads(agentId: "")
+        if grouped.recents == nil {
+            grouped.recents = PlatformAppCore.recentThreads(attention, limit: .max)
+        }
+        return Array((grouped.recents ?? []).prefix(limit))
+    }
+
+    private struct Grouped {
+        var attention = AttentionList(items: [])
+        var approvals: [Approval] = []
+        var pins: [SessionPin] = []
+        var at = Date.distantPast
+        var threads: [String: AgentThreads] = [:]
+        var recents: [AttentionItem]?
+    }
+
+    @ObservationIgnored private var grouped = Grouped()
 
     public func agent(_ id: String) -> Agent? { agents.first { $0.id == id } }
 
+    private static func ownerKey(_ host: PlatformHost) -> String {
+        "platform.owner." + host.baseURL.absoluteString
+    }
+
+    /// The character an Agent's avatar is drawn as.
+    public func avatar(of agent: Agent) -> AvatarCharacter {
+        AvatarCharacter(chosen: agent.avatar, owner: owner, name: agent.name)
+    }
+
     public func refresh() async {
+        if owner.isEmpty, let token = try? await token(),
+            let subject = AvatarCharacter.owner(fromAccessToken: token)
+        {
+            owner = subject
+            UserDefaults.standard.set(subject, forKey: Self.ownerKey(host))
+        }
         do {
             async let agents = api.agents()
             async let attention = api.attention()
             async let approvals = api.pendingApprovals()
             async let pins = api.pins()
-            (self.agents, self.attention, self.approvals, self.pins) =
-                try await (agents, attention, approvals, pins)
+            let fresh = try await (agents, attention, approvals, pins)
+            // An unchanged list is left alone, so nothing redraws for it.
+            if self.agents != fresh.0 { self.agents = fresh.0 }
+            if self.attention != fresh.1 { self.attention = fresh.1 }
+            if self.approvals != fresh.2 { self.approvals = fresh.2 }
+            if self.pins != fresh.3 { self.pins = fresh.3 }
             loadError = nil
             hasLoaded = true
             showingSaved = false

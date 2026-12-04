@@ -2,7 +2,7 @@ import PlatformAppCore
 import PlatformKit
 import SwiftUI
 
-struct MessageView: View {
+struct MessageView: View, Equatable {
     let message: TranscriptMessage
     /// The outbox entry of a message written here and not yet delivered.
     var outbox: OutboxItem? = nil
@@ -25,8 +25,12 @@ struct MessageView: View {
                 .textSelection(.enabled)
             if let status {
                 Text(status).font(.caption2).foregroundStyle(failed ? Color.red : Color.secondary)
+                    .contentTransition(.opacity)
+                    .transition(.opacity)
             }
         }
+        .animation(.smooth(duration: 0.25), value: status)
+        .animation(.smooth(duration: 0.25), value: message.unconfirmed || outbox != nil)
         .padding(.leading, 48)
         .frame(maxWidth: .infinity, alignment: .trailing)
     }
@@ -55,12 +59,15 @@ struct MessageView: View {
     private var reply: some View {
         VStack(alignment: .leading, spacing: 8) {
             ForEach(message.parts) { part in
-                switch part {
-                case .text(_, let text): MarkdownText(text: text)
-                case .thought(_, let text): ThoughtView(text: text)
-                case .tool(let call): ToolCallView(call: call)
-                case .plan(_, let entries): PlanView(entries: entries)
+                Group {
+                    switch part {
+                    case .text(_, let text): MarkdownText(text: text)
+                    case .thought(_, let text): ThoughtView(text: text)
+                    case .tool(let call): ToolCallView(call: call)
+                    case .plan(_, let entries): PlanView(entries: entries)
+                    }
                 }
+                .transition(.opacity)
             }
             if message.stopped {
                 Label("Stopped", systemImage: "stop.circle").font(.caption).foregroundStyle(.secondary)
@@ -75,18 +82,19 @@ struct MessageView: View {
             }
         }
         .frame(maxWidth: .infinity, alignment: .leading)
+        .animation(.smooth(duration: 0.2), value: message.parts.count)
     }
 }
 
 /// Markdown as the reply streams: prose keeps inline styling, and fenced
 /// code goes into its own scrolling block. An unclosed fence at the end of a
 /// streaming reply is drawn as code.
-struct MarkdownText: View {
+struct MarkdownText: View, Equatable {
     let text: String
 
     var body: some View {
         VStack(alignment: .leading, spacing: 8) {
-            ForEach(Array(Self.blocks(text).enumerated()), id: \.offset) { _, block in
+            ForEach(Array(Self.parsed(text).enumerated()), id: \.offset) { _, block in
                 if block.isCode {
                     ScrollView(.horizontal, showsIndicators: false) {
                         Text(block.text).font(.callout.monospaced()).textSelection(.enabled)
@@ -95,10 +103,43 @@ struct MarkdownText: View {
                     .padding(12)
                     .background(Theme.surface, in: RoundedRectangle(cornerRadius: 12, style: .continuous))
                 } else {
-                    Text(Self.inline(block.text)).textSelection(.enabled)
+                    Text(block.styled).textSelection(.enabled)
                 }
             }
         }
+    }
+
+    /// A block ready to draw.
+    final class Block {
+        let text: String
+        let isCode: Bool
+        let styled: AttributedString
+
+        init(text: String, isCode: Bool) {
+            self.text = text
+            self.isCode = isCode
+            styled = isCode ? AttributedString() : MarkdownText.inline(text)
+        }
+    }
+
+    private final class Parsed {
+        let blocks: [Block]
+        init(_ blocks: [Block]) { self.blocks = blocks }
+    }
+
+    private static let cache: NSCache<NSString, Parsed> = {
+        let cache = NSCache<NSString, Parsed>()
+        cache.countLimit = 400
+        return cache
+    }()
+
+    /// The text's blocks, parsed once: a reply is drawn many times while
+    /// the one after it streams, and parsing markdown is the slow part.
+    static func parsed(_ text: String) -> [Block] {
+        if let known = cache.object(forKey: text as NSString) { return known.blocks }
+        let made = blocks(text).map { Block(text: $0.text, isCode: $0.isCode) }
+        cache.setObject(Parsed(made), forKey: text as NSString)
+        return made
     }
 
     static func inline(_ text: String) -> AttributedString {

@@ -21,14 +21,19 @@ public struct Agent: Codable, Identifiable, Equatable, Sendable {
     public let name: String
     public let state: AgentState
     public let error: String?
+    /// The avatar character picked for the Agent, when one was.
+    public let avatar: String?
 
-    enum CodingKeys: String, CodingKey { case id, name, state, error }
+    enum CodingKeys: String, CodingKey { case id, name, state, error, avatar }
 
-    public init(id: String, name: String, state: AgentState, error: String? = nil) {
+    public init(
+        id: String, name: String, state: AgentState, error: String? = nil, avatar: String? = nil
+    ) {
         self.id = id
         self.name = name
         self.state = state
         self.error = error
+        self.avatar = avatar
     }
 
     public init(from decoder: Decoder) throws {
@@ -38,6 +43,7 @@ public struct Agent: Codable, Identifiable, Equatable, Sendable {
         let raw = try c.decodeIfPresent(String.self, forKey: .state) ?? ""
         state = AgentState(rawValue: raw) ?? .unknown
         error = try c.decodeIfPresent(String.self, forKey: .error)
+        avatar = try? c.decodeIfPresent(String.self, forKey: .avatar)
     }
 }
 

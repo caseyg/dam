@@ -16,9 +16,6 @@ struct AgentShell: View {
     /// The first message of the new thread, when one was started by sending.
     @State private var firstMessage: FirstMessage?
     @State private var drawer: Drawer = .closed
-    @GestureState(resetTransaction: Transaction(animation: .snappy(duration: 0.32)))
-    private var pan = Pan()
-    @State private var lastPan = PanAxis()
     @State private var showingApprovals = false
     @Environment(\.scenePhase) private var scenePhase
 
@@ -30,68 +27,23 @@ struct AgentShell: View {
         let text: String
     }
 
-    /// A drag in progress: which way it was judged to go, and how far.
-    struct Pan: Equatable {
-        var sideways: Bool?
-        var distance: CGFloat = 0
-    }
-
-    /// Whether the drag that just ended was a sideways one. A plain box: it
-    /// is written while the gesture updates, which must not redraw anything.
-    final class PanAxis {
-        var sideways = false
-    }
-
     private var remembered: RememberedAgent { RememberedAgent(host: workspace.host) }
     private var agent: Agent? { agentId.flatMap(workspace.agent) }
 
     var body: some View {
-        GeometryReader { geometry in
-            let width = geometry.size.width
-            let sidebarWidth = min(width * 0.86, 380)
-            let x = position(width: width, sidebarWidth: sidebarWidth)
-            // How far each drawer is open, 0 to 1.
-            let agentsOpen = max(0, x) / sidebarWidth
-            let overviewOpen = max(0, -x) / width
-            ZStack(alignment: .topLeading) {
-                Sidebar(
-                    workspace: workspace, selected: agentId, signOut: signOut,
-                    pick: { pick($0) }, open: { open($0) }, newThread: { startNewThread() },
-                    showApprovals: { showingApprovals = true }
-                )
-                .frame(width: sidebarWidth)
-                .offset(x: (agentsOpen - 1) * sidebarWidth * 0.25)
-                .opacity(agentsOpen > 0 ? 1 : 0)
-                .accessibilityHidden(drawer != .agents)
-
-                main
-                    .overlay {
-                        Color.black.opacity(0.28 * max(agentsOpen, overviewOpen)).ignoresSafeArea()
-                            .allowsHitTesting(drawer != .closed)
-                            .onTapGesture { show(.closed) }
-                    }
-                    .mask {
-                        RoundedRectangle(cornerRadius: 38 * agentsOpen, style: .continuous)
-                            .ignoresSafeArea()
-                    }
-                    .shadow(color: .black.opacity(0.2 * agentsOpen), radius: 24)
-                    .offset(x: x >= 0 ? x : x * 0.3)
-                    .accessibilityHidden(drawer != .closed)
-
-                if let agent {
-                    Overview(
-                        workspace: workspace, agent: agent, current: threads[agent.id]?.sessionId,
-                        open: { open($0) }, newThread: { startNewThread() },
-                        showApprovals: { showingApprovals = true }, close: { show(.closed) }
-                    )
-                    .frame(width: width)
-                    .offset(x: width + min(x, 0))
-                    .opacity(overviewOpen > 0 ? 1 : 0)
-                    .accessibilityHidden(drawer != .overview)
-                }
-            }
-            .simultaneousGesture(panning(width: width, sidebarWidth: sidebarWidth))
-        }
+        // The panels are built here and handed over as values, so a drag,
+        // whose state lives in the deck, moves them without redrawing them.
+        DrawerDeck(
+            drawer: $drawer, hasTrailing: agent != nil,
+            side: Sidebar(
+                workspace: workspace, selected: agentId, signOut: signOut,
+                pick: { pick($0) }, open: { open($0) }, newThread: { startNewThread() },
+                showApprovals: { showingApprovals = true }
+            )
+            .equatable(),
+            main: main,
+            trailing: overview
+        )
         .background(Theme.sidebar.ignoresSafeArea())
         .tint(Theme.tint)
         .sheet(isPresented: $showingApprovals) { ApprovalsView(workspace: workspace) }
@@ -102,6 +54,17 @@ struct AgentShell: View {
         }
         .onAppear(perform: chooseAgent)
         .onChange(of: workspace.agents) { chooseAgent() }
+    }
+
+    @ViewBuilder private var overview: some View {
+        if let agent {
+            Overview(
+                workspace: workspace, agent: agent, current: threads[agent.id]?.sessionId,
+                open: { open($0) }, newThread: { startNewThread() },
+                showApprovals: { showingApprovals = true }, close: { show(.closed) }
+            )
+            .equatable()
+        }
     }
 
     // MARK: The Agent's screen
@@ -120,6 +83,7 @@ struct AgentShell: View {
                     sendAsNewThread: { startNewThread(sending: $0) }
                 )
                 .id("\(agent.id)/\(route.sessionId ?? newThread.uuidString)")
+                .transition(.opacity)
             } else if workspace.hasLoaded {
                 ContentUnavailableView(
                     "No agents yet", systemImage: "person.crop.circle.badge.questionmark",
@@ -155,7 +119,8 @@ struct AgentShell: View {
                     show(.overview)
                 } label: {
                     HStack(spacing: 8) {
-                        AgentIcon(agent: agent, size: 26)
+                        AgentIcon(
+                            character: workspace.avatar(of: agent), awake: !agent.state.isAsleep, size: 30)
                         VStack(alignment: .leading, spacing: 0) {
                             Text(agent.name).font(.subheadline.weight(.semibold)).lineLimit(1)
                             if let title = threads[agent.id]?.title {
@@ -164,7 +129,7 @@ struct AgentShell: View {
                         }
                     }
                     .foregroundStyle(.primary)
-                    .padding(.leading, 9)
+                    .padding(.leading, 8)
                     .padding(.trailing, 16)
                     .frame(height: 44)
                     .glass(in: Capsule())
@@ -196,55 +161,12 @@ struct AgentShell: View {
 
     // MARK: Moving around
 
-    /// Where the conversation sits: 0 at rest, to the right while the
-    /// Agents show, a screen to the left while the threads do. A drag adds
-    /// to it, so the panels follow the finger.
-    private func position(width: CGFloat, sidebarWidth: CGFloat) -> CGFloat {
-        let rest: CGFloat = drawer == .agents ? sidebarWidth : drawer == .overview ? -width : 0
-        return min(max(rest + pan.distance, agent == nil ? 0 : -width), sidebarWidth)
-    }
-
-    private func panning(width: CGFloat, sidebarWidth: CGFloat) -> some Gesture {
-        DragGesture(minimumDistance: 12)
-            .updating($pan) { value, pan, _ in
-                if pan.sideways == nil {
-                    let moved = value.translation
-                    let sideways = abs(moved.width) > abs(moved.height) * 1.4 && DrawerLock.scrolling == 0
-                    pan.sideways = sideways
-                    lastPan.sideways = sideways
-                    if sideways { dismissKeyboard() }
-                }
-                if pan.sideways == true { pan.distance = value.translation.width }
-            }
-            .onEnded { value in
-                guard lastPan.sideways else { return }
-                lastPan.sideways = false
-                // Settle where a flick would carry it, one stop at most.
-                let rest: CGFloat = drawer == .agents ? sidebarWidth : drawer == .overview ? -width : 0
-                let landing = rest + value.predictedEndTranslation.width
-                let target: Drawer
-                switch drawer {
-                case .closed:
-                    target = landing > sidebarWidth / 2 ? .agents
-                        : landing < -width / 2 && agent != nil ? .overview : .closed
-                case .agents: target = landing < sidebarWidth / 2 ? .closed : .agents
-                case .overview: target = landing > -width / 2 ? .closed : .overview
-                }
-                show(target)
-            }
-    }
-
     private func show(_ target: Drawer) {
         if target != .closed { dismissKeyboard() }
         withAnimation(.snappy(duration: 0.32)) { drawer = target }
     }
 
     private func close() { show(.closed) }
-
-    private func dismissKeyboard() {
-        UIApplication.shared.sendAction(
-            #selector(UIResponder.resignFirstResponder), to: nil, from: nil, for: nil)
-    }
 
     private func chooseAgent() {
         guard agentId == nil || agent == nil else { return }
@@ -280,16 +202,154 @@ struct AgentShell: View {
     /// sending it.
     private func startNewThread(sending text: String? = nil) {
         guard let agentId else { return }
-        threads[agentId] = nil
-        newThread = UUID()
-        firstMessage = text.map { FirstMessage(agentId: agentId, thread: newThread, text: $0) }
+        // The old thread fades into the new one instead of cutting to it.
+        withAnimation(.smooth(duration: 0.28)) {
+            threads[agentId] = nil
+            newThread = UUID()
+            firstMessage = text.map { FirstMessage(agentId: agentId, thread: newThread, text: $0) }
+        }
         close()
+    }
+}
+
+// MARK: - The drawers
+
+@MainActor
+private func dismissKeyboard() {
+    UIApplication.shared.sendAction(
+        #selector(UIResponder.resignFirstResponder), to: nil, from: nil, for: nil)
+}
+
+/// The three panels and the drag between them: the Agents under the
+/// conversation on the left, the Agent's threads as a page on the right.
+/// The drag is this view's own state and the panels arrive already built,
+/// so a moving finger changes three offsets and redraws no panel.
+private struct DrawerDeck<Side: View, Main: View, Trailing: View>: View {
+    @Binding var drawer: AgentShell.Drawer
+    let hasTrailing: Bool
+    let side: Side
+    let main: Main
+    let trailing: Trailing
+
+    @GestureState(resetTransaction: Transaction(animation: .snappy(duration: 0.32)))
+    private var pan = Pan()
+    @State private var lastPan = PanAxis()
+
+    /// A drag in progress: which way it was judged to go, and how far.
+    struct Pan: Equatable {
+        var sideways: Bool?
+        var distance: CGFloat = 0
+    }
+
+    /// Whether the drag that just ended was a sideways one. A plain box: it
+    /// is written while the gesture updates, which must not redraw anything.
+    final class PanAxis {
+        var sideways = false
+    }
+
+    var body: some View {
+        GeometryReader { geometry in
+            let width = geometry.size.width
+            let sidebarWidth = min(width * 0.86, 380)
+            let x = position(width: width, sidebarWidth: sidebarWidth)
+            // How far each drawer is open, 0 to 1.
+            let agentsOpen = max(0, x) / sidebarWidth
+            let overviewOpen = max(0, -x) / width
+            ZStack(alignment: .topLeading) {
+                side
+                    .frame(width: sidebarWidth)
+                    .offset(x: (agentsOpen - 1) * sidebarWidth * 0.25)
+                    .opacity(agentsOpen > 0 ? 1 : 0)
+                    .accessibilityHidden(drawer != .agents)
+
+                main
+                    .overlay {
+                        Color.black.opacity(0.28 * max(agentsOpen, overviewOpen)).ignoresSafeArea()
+                            .allowsHitTesting(drawer != .closed)
+                            .onTapGesture { show(.closed) }
+                    }
+                    .overlay {
+                        // Rounds the conversation's corners while it stands
+                        // aside, by painting over them: masking it instead
+                        // would draw the whole conversation offscreen on
+                        // every frame of the slide.
+                        CornerCaps(radius: 38).fill(Theme.sidebar, style: FillStyle(eoFill: true))
+                            .ignoresSafeArea()
+                            .opacity(agentsOpen > 0 ? 1 : 0)
+                            .allowsHitTesting(false)
+                    }
+                    .offset(x: x >= 0 ? x : x * 0.3)
+                    .accessibilityHidden(drawer != .closed)
+
+                trailing
+                    .frame(width: width)
+                    .offset(x: width + min(x, 0))
+                    .opacity(overviewOpen > 0 ? 1 : 0)
+                    .accessibilityHidden(drawer != .overview)
+            }
+            .simultaneousGesture(panning(width: width, sidebarWidth: sidebarWidth))
+        }
+    }
+
+    /// Where the conversation sits: 0 at rest, to the right while the
+    /// Agents show, a screen to the left while the threads do. A drag adds
+    /// to it, so the panels follow the finger.
+    private func position(width: CGFloat, sidebarWidth: CGFloat) -> CGFloat {
+        let rest: CGFloat = drawer == .agents ? sidebarWidth : drawer == .overview ? -width : 0
+        return min(max(rest + pan.distance, hasTrailing ? -width : 0), sidebarWidth)
+    }
+
+    private func panning(width: CGFloat, sidebarWidth: CGFloat) -> some Gesture {
+        DragGesture(minimumDistance: 12)
+            .updating($pan) { value, pan, _ in
+                if pan.sideways == nil {
+                    let moved = value.translation
+                    let sideways = abs(moved.width) > abs(moved.height) * 1.4 && DrawerLock.scrolling == 0
+                    pan.sideways = sideways
+                    lastPan.sideways = sideways
+                    if sideways { dismissKeyboard() }
+                }
+                if pan.sideways == true { pan.distance = value.translation.width }
+            }
+            .onEnded { value in
+                guard lastPan.sideways else { return }
+                lastPan.sideways = false
+                // Settle where a flick would carry it, one stop at most.
+                let rest: CGFloat = drawer == .agents ? sidebarWidth : drawer == .overview ? -width : 0
+                let landing = rest + value.predictedEndTranslation.width
+                let target: AgentShell.Drawer
+                switch drawer {
+                case .closed:
+                    target = landing > sidebarWidth / 2 ? .agents
+                        : landing < -width / 2 && hasTrailing ? .overview : .closed
+                case .agents: target = landing < sidebarWidth / 2 ? .closed : .agents
+                case .overview: target = landing > -width / 2 ? .closed : .overview
+                }
+                show(target)
+            }
+    }
+
+    private func show(_ target: AgentShell.Drawer) {
+        if target != .closed { dismissKeyboard() }
+        withAnimation(.snappy(duration: 0.32)) { drawer = target }
+    }
+}
+
+/// Everything outside a rounded rectangle: the four corner pieces, when
+/// filled with the even-odd rule.
+private struct CornerCaps: Shape {
+    let radius: CGFloat
+
+    func path(in rect: CGRect) -> Path {
+        var path = Path(rect)
+        path.addRoundedRect(in: rect, cornerSize: CGSize(width: radius, height: radius), style: .continuous)
+        return path
     }
 }
 
 // MARK: - Sidebar
 
-private struct Sidebar: View {
+private struct Sidebar: View, Equatable {
     let workspace: Workspace
     let selected: String?
     let signOut: () -> Void
@@ -301,6 +361,12 @@ private struct Sidebar: View {
     @State private var searching = false
     @State private var query = ""
     @FocusState private var searchFocused: Bool
+
+    /// The closures only reach the shell's state, which outlives any one
+    /// copy of them, so two sidebars showing the same thing are the same.
+    nonisolated static func == (a: Sidebar, b: Sidebar) -> Bool {
+        a.workspace === b.workspace && a.selected == b.selected
+    }
 
     private var appName: String {
         Bundle.main.object(forInfoDictionaryKey: "CFBundleDisplayName") as? String ?? "Agents"
@@ -346,7 +412,9 @@ private struct Sidebar: View {
                             pick(agent)
                         } label: {
                             HStack(spacing: 12) {
-                                AgentIcon(agent: agent)
+                                AgentIcon(
+                                    character: workspace.avatar(of: agent),
+                                    awake: !agent.state.isAsleep, size: 36)
                                 Text(agent.name)
                                     .font(.body.weight(agent.id == selected ? .semibold : .regular))
                                     .lineLimit(1)
@@ -354,10 +422,8 @@ private struct Sidebar: View {
                                 if workspace.threads(agentId: agent.id).needsYou {
                                     Circle().fill(Theme.attention).frame(width: 8, height: 8)
                                         .accessibilityLabel("Waiting on you")
-                                } else if !agent.state.isAwake {
-                                    Image(systemName: "moon.fill").font(.caption)
-                                        .foregroundStyle(.tertiary)
-                                        .accessibilityLabel("Asleep")
+                                } else if let note = agent.state.note {
+                                    Text(note).font(.footnote).foregroundStyle(.tertiary)
                                 }
                             }
                         }
@@ -423,7 +489,7 @@ private struct Sidebar: View {
     }
 
     private var recents: [AttentionItem] {
-        let items = recentThreads(workspace.attention, limit: query.isEmpty ? 8 : 50)
+        let items = workspace.recentThreads(limit: query.isEmpty ? 8 : 50)
         guard !query.isEmpty else { return items }
         return items.filter { ($0.title ?? "").localizedCaseInsensitiveContains(query) }
     }
@@ -462,7 +528,7 @@ private struct BottomFade: View {
 
 /// One Agent's threads, grouped by who has the ball. It comes in from the
 /// right as a page of its own, with the way back at the top left.
-private struct Overview: View {
+private struct Overview: View, Equatable {
     let workspace: Workspace
     let agent: Agent
     /// The thread open behind this page.
@@ -473,6 +539,10 @@ private struct Overview: View {
     let close: () -> Void
 
     @State private var collapsed: Set<AgentThreads.Status> = []
+
+    nonisolated static func == (a: Overview, b: Overview) -> Bool {
+        a.workspace === b.workspace && a.agent == b.agent && a.current == b.current
+    }
 
     var body: some View {
         let threads = workspace.threads(agentId: agent.id)
@@ -485,7 +555,8 @@ private struct Overview: View {
             }
             .overlay {
                 HStack(spacing: 8) {
-                    AgentIcon(agent: agent, size: 26)
+                    AgentIcon(
+                        character: workspace.avatar(of: agent), awake: !agent.state.isAsleep, size: 30)
                     Text(agent.name).font(.headline).lineLimit(1)
                 }
                 .padding(.horizontal, 56)

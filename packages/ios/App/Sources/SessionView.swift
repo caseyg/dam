@@ -23,6 +23,11 @@ struct SessionView: View {
     var sendAsNewThread: ((String) -> Void)? = nil
     @State private var model: SessionModel
     @State private var network = NetworkWatch()
+    /// The banner on screen, which trails `banner` so a quick connection
+    /// never flashes one.
+    @State private var shownBanner: StatusBanner.Banner?
+    /// How many of the newest messages are drawn.
+    @State private var window = SessionView.page
     @FocusState private var composing: Bool
     @Environment(\.scenePhase) private var scenePhase
 
@@ -41,10 +46,16 @@ struct SessionView: View {
                 title: route.title))
     }
 
+    private static let page = 40
+
     var body: some View {
         VStack(spacing: 0) {
-            if let banner { StatusBanner(banner: banner) { model.retryNow() } }
             transcript
+                .overlay(alignment: .top) {
+                    if let shownBanner {
+                        StatusBanner(banner: shownBanner) { model.retryNow() }
+                    }
+                }
             if !model.transcript.queue.isEmpty { QueueStrip(model: model) }
             ForEach(model.permissions) { request in
                 PermissionCard(request: request) { optionId in
@@ -62,7 +73,17 @@ struct SessionView: View {
             }
             await model.open()
         }
-        .onAppear { if route.sessionId == nil && firstMessage == nil { composing = true } }
+        .task(id: banner) {
+            // Connecting usually takes a moment: say so only when it drags.
+            if banner?.busy == true, shownBanner == nil {
+                try? await Task.sleep(for: .milliseconds(700))
+                if Task.isCancelled { return }
+            }
+            withAnimation(.smooth(duration: 0.25)) { shownBanner = banner }
+        }
+        // A new thread opens ready to type, and one started by sending keeps
+        // the keyboard the message was typed on.
+        .onAppear { if route.sessionId == nil { composing = true } }
         .onDisappear { model.close() }
         .onChange(of: scenePhase) { _, phase in if phase == .active { model.retryNow() } }
         .onChange(of: network.online) { _, online in if online { model.retryNow() } }
@@ -86,28 +107,53 @@ struct SessionView: View {
         }
     }
 
+    /// The messages drawn: the newest, less the reply that has nothing in
+    /// it yet, which would be an empty row.
+    private var visible: ArraySlice<TranscriptMessage> {
+        model.transcript.messages.suffix(window)
+    }
+
+    /// The conversation. Its rows are a plain stack, not a lazy one: the
+    /// newest few dozen messages are cheap to lay out, and a lazy stack
+    /// pinned to the bottom loses its place when a row of no height joins.
     @ViewBuilder private var transcript: some View {
+        let count = model.transcript.messages.count
         ScrollViewReader { proxy in
             ScrollView {
-                LazyVStack(alignment: .leading, spacing: 14) {
-                    ForEach(model.transcript.messages) { message in
-                        bubble(message).id(message.id)
+                VStack(alignment: .leading, spacing: 14) {
+                    if count > window {
+                        Button("Show earlier messages") { window += Self.page }
+                            .font(.footnote.weight(.medium))
+                            .frame(maxWidth: .infinity)
+                            .padding(.vertical, 4)
                     }
-                    if model.isWorking { WorkingLine().id("working") }
+                    ForEach(visible) { message in
+                        if message.role == .user || !message.parts.isEmpty || message.error != nil
+                            || message.stopped
+                        {
+                            bubble(message).id(message.id)
+                                .transition(.opacity.combined(with: .offset(y: 6)))
+                        }
+                    }
+                    if model.isWorking {
+                        WorkingLine().id("working").transition(.opacity)
+                    }
                     approvals
                     Color.clear.frame(height: 1).id("end")
                 }
                 .padding(.horizontal, 20)
                 .padding(.vertical, 12)
+                .animation(.smooth(duration: 0.25), value: count)
+                .animation(.smooth(duration: 0.25), value: model.isWorking)
             }
-            .overlay { if model.transcript.isEmpty { emptyState } }
+            .overlay { if model.transcript.isEmpty { emptyState.transition(.opacity) } }
+            .animation(.smooth(duration: 0.2), value: model.transcript.isEmpty)
             .scrollDismissesKeyboard(.interactively)
             .defaultScrollAnchor(.bottom)
-            .onChange(of: model.transcript.messages.last?.parts.count) {
-                withAnimation(.easeOut(duration: 0.15)) { proxy.scrollTo("end", anchor: .bottom) }
-            }
-            .onChange(of: model.transcript.messages.count) {
-                proxy.scrollTo("end", anchor: .bottom)
+            // The view follows new output by its bottom anchor. Only the
+            // person's own message moves it, from wherever they had read to.
+            .onChange(of: model.transcript.messages.last { $0.role == .user }?.id) {
+                withAnimation(.smooth(duration: 0.25)) { proxy.scrollTo("end", anchor: .bottom) }
             }
         }
     }
@@ -115,6 +161,7 @@ struct SessionView: View {
     @ViewBuilder private func bubble(_ message: TranscriptMessage) -> some View {
         let pending = message.role == .user ? model.outboxItem(message.id) : nil
         MessageView(message: message, outbox: pending, connected: model.phase == .ready)
+            .equatable()
             .contentShape(Rectangle())
             .onTapGesture { if pending?.state == .failed { model.retry(message.id) } }
             .contextMenu {
@@ -133,9 +180,12 @@ struct SessionView: View {
     @ViewBuilder private var emptyState: some View {
         Group {
             if route.sessionId == nil {
+                // A thread started by sending has its message on the way.
+                if firstMessage == nil {
                 ContentUnavailableView(
                     "New thread", systemImage: "bubble.left.and.text.bubble.right",
                     description: Text("Write below. It's sent as soon as the agent is ready."))
+                }
             } else if model.phase != .ready {
                 Text("Loading messages…").font(.subheadline).foregroundStyle(.secondary)
             }
@@ -160,7 +210,8 @@ struct SessionView: View {
     }
 }
 
-/// The connection's state in one line, above the conversation.
+/// The connection's state in one line, floating over the conversation so
+/// that it comes and goes without moving a message.
 struct StatusBanner: View {
     struct Banner: Equatable {
         var text: String
@@ -179,14 +230,14 @@ struct StatusBanner: View {
                 Image(systemName: "wifi.slash").foregroundStyle(.secondary)
             }
             Text(banner.text).foregroundStyle(.secondary)
-            Spacer()
             if banner.retry { Button("Retry", action: retry).fontWeight(.semibold) }
         }
         .font(.footnote)
-        .padding(.horizontal, 20)
-        .padding(.vertical, 6)
-        .frame(maxWidth: .infinity)
-        .transition(.move(edge: .top).combined(with: .opacity))
+        .padding(.horizontal, 14)
+        .frame(height: 32)
+        .glass(in: Capsule())
+        .padding(.top, 6)
+        .transition(.opacity.combined(with: .scale(scale: 0.94)))
     }
 }
 
@@ -210,7 +261,7 @@ final class NetworkWatch {
 private struct WorkingLine: View {
     var body: some View {
         HStack(spacing: 8) {
-            Spinner()
+            ProgressView().controlSize(.small)
             Text("Working").font(.subheadline).foregroundStyle(.secondary)
         }
     }
@@ -337,7 +388,9 @@ private struct Composer: View {
                     }
                 }
                 .buttonStyle(.plain)
+                .transition(.scale(scale: 0.6).combined(with: .opacity))
                 .padding(6)
+                .animation(.snappy(duration: 0.2), value: model.isWorking && !model.canSend)
             }
             .glass(in: RoundedRectangle(cornerRadius: 24, style: .continuous))
         }
@@ -363,5 +416,6 @@ private struct ComposerMark: View {
             .frame(width: 34, height: 34)
             .background(Color.primary.opacity(enabled ? 1 : 0.2), in: Circle())
             .contentShape(Circle())
+            .animation(.easeOut(duration: 0.15), value: enabled)
     }
 }

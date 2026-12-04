@@ -100,38 +100,20 @@ struct RowButtonStyle: ButtonStyle {
     }
 }
 
-/// An Agent's mark: its initial set in serif on a soft tile, the colour
-/// picked from its id so it stays the same everywhere.
-struct AgentIcon: View {
-    let agent: Agent
-    var size: CGFloat = 32
+extension AgentState {
+    /// Asleep, as its avatar shows it: anything but up or coming up.
+    var isAsleep: Bool { !(isAwake || isComingUp) }
 
-    private static let palette: [(UInt32, UInt32)] = [
-        (0xD99A6C, 0xB8683F), (0x9DB08A, 0x6B8560), (0x8FA6C4, 0x5C779E), (0xB79AC0, 0x86689A),
-        (0xD6B36A, 0xA98335), (0x7FB5AE, 0x4E8A84), (0xD79C9C, 0xAD6464), (0xA9A493, 0x7B7667),
-    ]
-
-    var body: some View {
-        let index = agent.id.unicodeScalars.reduce(0) { ($0 &* 31 &+ Int($1.value)) & 0xFFFF }
-        let pair = Self.palette[index % Self.palette.count]
-        let shape = RoundedRectangle(cornerRadius: size * 0.3, style: .continuous)
-        Text(agent.name.first.map { String($0).uppercased() } ?? "?")
-            .font(.system(size: size * 0.52, weight: .semibold, design: .serif))
-            .foregroundStyle(.white)
-            .frame(width: size, height: size)
-            .background(
-                LinearGradient(
-                    colors: [Color(hex: pair.0), Color(hex: pair.1)],
-                    startPoint: .topLeading, endPoint: .bottomTrailing),
-                in: shape
-            )
-            .overlay(shape.strokeBorder(.white.opacity(0.18), lineWidth: 0.5))
-            .accessibilityHidden(true)
+    /// The few words a row says about an Agent that is not simply up.
+    var note: String? {
+        switch self {
+        case .running, .unknown: return nil
+        case .starting, .preparingWorkspace: return "Starting"
+        case .hibernating, .hibernated: return "Asleep"
+        case .overBudget: return "Over budget"
+        case .error: return "Error"
+        }
     }
-}
-
-extension Color {
-    fileprivate init(hex: UInt32) { self.init(uiColor: UIColor(hex: hex)) }
 }
 
 /// What a thread is doing, as one small mark in front of its title.
@@ -162,7 +144,7 @@ struct ThreadGlyph: View {
             case .question:
                 Image(systemName: "questionmark.bubble.fill").foregroundStyle(Theme.attention)
             case .working:
-                Spinner()
+                ProgressView().controlSize(.small)
             case .unread:
                 Circle().fill(Theme.tint).frame(width: 9, height: 9)
             case .pinned:
@@ -185,21 +167,6 @@ struct ThreadGlyph: View {
         case .pinned: return "Pinned"
         case .quiet: return "Read"
         }
-    }
-}
-
-/// A small arc that turns while a thread works.
-struct Spinner: View {
-    @State private var turning = false
-
-    var body: some View {
-        Circle()
-            .trim(from: 0.1, to: 0.8)
-            .stroke(Theme.tint, style: StrokeStyle(lineWidth: 2, lineCap: .round))
-            .frame(width: 13, height: 13)
-            .rotationEffect(.degrees(turning ? 360 : 0))
-            .animation(.linear(duration: 0.9).repeatForever(autoreverses: false), value: turning)
-            .onAppear { turning = true }
     }
 }
 
