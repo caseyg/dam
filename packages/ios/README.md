@@ -25,6 +25,11 @@ brew install xcodegen
 cd App && xcodegen generate && open PlatformApp.xcodeproj
 ```
 
+## Demo
+
+The sign-in screen offers "Try the demo": sample agents, threads, files and one approval, served from memory by `DemoInstall` over the app's real transports.
+It needs no install and no account, which is also how Apple's reviewers get in.
+
 ## TestFlight
 
 `scripts/testflight.sh` archives the app and uploads it to App Store Connect, from where TestFlight installs it on your phone.
@@ -63,6 +68,8 @@ The archive is kept in `~/Library/Developer/Xcode/Archives`, where Xcode's Organ
    cp scripts/appstoreconnect.env.example ~/.config/appstoreconnect/env
    ```
    Fill in `TEAM_ID` (step 1), and `ASC_KEY_ID` and `ASC_ISSUER_ID` (the key's row and the Issuer ID above the keys table, step 4).
+   An App Manager key cannot sign by itself: Apple keeps automatic signing for Admin keys.
+   With one, create an Apple Distribution certificate and an App Store profile for the bundle ID, and set `TF_PROVISIONING_PROFILE` to the profile's name in the credentials file (see the top of the script).
 6. Run `scripts/testflight.sh --check`, then `scripts/testflight.sh`.
 7. **Install it on the phone.** Install the TestFlight app from the App Store and sign in with your Apple ID.
    In App Store Connect → the app → TestFlight → Internal Testing, add a group, add yourself as a tester, and add the build once it finishes processing.

@@ -44,6 +44,10 @@ public final class SignInModel {
 
     /// Picks up the last install's sign-in, if its tokens are still kept.
     public func restore() async {
+        if remembered.demo {
+            enterDemo()
+            return
+        }
         guard let host = remembered.value.flatMap(PlatformHost.init),
             let tokens = store.load(host: host)
         else {
@@ -89,6 +93,21 @@ public final class SignInModel {
         }
     }
 
+    /// Opens the built-in demo: sample agents and threads kept in memory,
+    /// with no install and no account behind them.
+    public func tryDemo() {
+        attempt?.cancel()
+        error = nil
+        remembered.demo = true
+        enterDemo()
+    }
+
+    private func enterDemo() {
+        let demo = DemoInstall()
+        phase = .signedIn(
+            Workspace(host: DemoInstall.host, http: demo, connector: demo, token: { "demo" }))
+    }
+
     public func cancel() {
         attempt?.cancel()
         phase = .signedOut
@@ -97,6 +116,7 @@ public final class SignInModel {
     public func signOut() async {
         await credentials?.signOut()
         credentials = nil
+        remembered.demo = false
         phase = .signedOut
     }
 
@@ -134,5 +154,11 @@ public final class RememberedHost: @unchecked Sendable {
     public var value: String? {
         get { defaults.string(forKey: key) }
         set { defaults.set(newValue, forKey: key) }
+    }
+
+    /// Whether the app was last left in the demo.
+    public var demo: Bool {
+        get { defaults.bool(forKey: "platform.demo") }
+        set { defaults.set(newValue, forKey: "platform.demo") }
     }
 }

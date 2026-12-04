@@ -13,6 +13,12 @@
 #   TEAM_ID        the Apple Developer team ID
 #   ASC_KEY_PATH   optional; defaults to
 #                  ~/.appstoreconnect/private_keys/AuthKey_$ASC_KEY_ID.p8
+#   TF_PROVISIONING_PROFILE  optional; the name of an App Store profile to
+#                  sign with by hand. Needed when the key is not an Admin
+#                  key, which Apple does not let sign automatically.
+#   TF_SIGNING_KEYCHAIN      optional; a keychain holding the distribution
+#                  certificate, unlocked with the password in
+#                  ~/.config/appstoreconnect/signing-keychain-password
 #
 # --check validates the setup and contacts nobody.
 # --bundle-id sets the APP_BUNDLE_ID build setting, so the app target's
@@ -141,6 +147,18 @@ xcodebuild archive \
   -destination 'generic/platform=iOS' -archivePath "$archive" \
   "${auth[@]}" "${overrides[@]}"
 
+signing="<key>signingStyle</key><string>automatic</string>"
+if [ -n "${TF_PROVISIONING_PROFILE:-}" ]; then
+  app_id="${bundle_id:-$(/usr/libexec/PlistBuddy -c 'Print :ApplicationProperties:CFBundleIdentifier' "$archive/Info.plist")}"
+  signing="<key>signingStyle</key><string>manual</string>
+  <key>signingCertificate</key><string>Apple Distribution</string>
+  <key>provisioningProfiles</key><dict><key>$app_id</key><string>$TF_PROVISIONING_PROFILE</string></dict>"
+  password_file="$HOME/.config/appstoreconnect/signing-keychain-password"
+  if [ -n "${TF_SIGNING_KEYCHAIN:-}" ] && [ -f "$password_file" ]; then
+    security unlock-keychain -p "$(cat "$password_file")" "$TF_SIGNING_KEYCHAIN"
+  fi
+fi
+
 cat > "$work/ExportOptions.plist" <<EOF
 <?xml version="1.0" encoding="UTF-8"?>
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
@@ -148,7 +166,7 @@ cat > "$work/ExportOptions.plist" <<EOF
 <dict>
   <key>method</key><string>app-store-connect</string>
   <key>destination</key><string>upload</string>
-  <key>signingStyle</key><string>automatic</string>
+  $signing
   <key>teamID</key><string>$TEAM_ID</string>
   <key>uploadSymbols</key><true/>
   <key>manageAppVersionAndBuildNumber</key><false/>

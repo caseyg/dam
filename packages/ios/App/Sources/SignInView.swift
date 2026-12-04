@@ -49,6 +49,11 @@ struct SignInView: View {
             }
             .disabled(model.hostText.isEmpty)
         }
+        Section {
+            Button("Try the demo") { model.tryDemo() }
+        } footer: {
+            Text("Look around with sample agents and threads. No account needed, and nothing leaves your phone.")
+        }
     }
 
     @ViewBuilder private func approving(_ authorization: DeviceAuthorization) -> some View {
