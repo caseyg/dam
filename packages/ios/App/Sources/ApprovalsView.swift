@@ -6,6 +6,8 @@ import SwiftUI
 struct ApprovalsView: View {
     let workspace: Workspace
     @Environment(\.dismiss) private var dismiss
+    @State private var confirmingDenyAll = false
+    @State private var denying = false
 
     var body: some View {
         NavigationStack {
@@ -27,6 +29,30 @@ struct ApprovalsView: View {
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
                 ToolbarItem(placement: .confirmationAction) { Button("Done") { dismiss() } }
+                // One request is denied on its own card.
+                if workspace.deniableApprovals.count > 1 {
+                    ToolbarItem(placement: .cancellationAction) {
+                        if denying {
+                            ProgressView()
+                        } else {
+                            Button("Deny all", role: .destructive) { confirmingDenyAll = true }
+                        }
+                    }
+                }
+            }
+            .confirmationDialog(
+                "Deny \(workspace.deniableApprovals.count) requests?",
+                isPresented: $confirmingDenyAll, titleVisibility: .visible
+            ) {
+                Button("Deny all", role: .destructive) {
+                    denying = true
+                    Task {
+                        await workspace.denyAll()
+                        denying = false
+                    }
+                }
+            } message: {
+                Text("Each is denied once, with no standing rule. A spend limit is left for you to answer.")
             }
             .refreshable { await workspace.refresh() }
         }

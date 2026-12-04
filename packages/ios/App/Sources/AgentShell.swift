@@ -17,6 +17,11 @@ struct AgentShell: View {
     @State private var firstMessage: FirstMessage?
     @State private var drawer: Drawer = .closed
     @State private var showingApprovals = false
+    /// Which page of the Agent's drawer shows.
+    @State private var page: Overview.Page = .threads
+    /// The name being typed for an Agent, while it is renamed.
+    @State private var renaming: String?
+    @State private var renameError: String?
     @Environment(\.scenePhase) private var scenePhase
 
     enum Drawer { case closed, agents, overview }
@@ -47,6 +52,22 @@ struct AgentShell: View {
         .background(Theme.sidebar.ignoresSafeArea())
         .tint(Theme.tint)
         .sheet(isPresented: $showingApprovals) { ApprovalsView(workspace: workspace) }
+        .alert(
+            "Rename agent",
+            isPresented: Binding(get: { renaming != nil }, set: { if !$0 { renaming = nil } })
+        ) {
+            TextField("Name", text: Binding(get: { renaming ?? "" }, set: { renaming = $0 }))
+            Button("Cancel", role: .cancel) {}
+            Button("Rename") { rename(to: renaming ?? "") }
+        }
+        .alert(
+            "Could not rename",
+            isPresented: Binding(get: { renameError != nil }, set: { if !$0 { renameError = nil } })
+        ) {
+            Button("OK", role: .cancel) {}
+        } message: {
+            Text(renameError ?? "")
+        }
         .task { await workspace.refresh() }
         .task { await workspace.followLiveEvents() }
         .onChange(of: scenePhase) { _, phase in
@@ -60,6 +81,7 @@ struct AgentShell: View {
         if let agent {
             Overview(
                 workspace: workspace, agent: agent, current: threads[agent.id]?.sessionId,
+                page: page, setPage: { page = $0 },
                 open: { open($0) }, newThread: { startNewThread() },
                 showApprovals: { showingApprovals = true }, close: { show(.closed) }
             )
@@ -115,8 +137,8 @@ struct AgentShell: View {
         }
         .overlay {
             if let agent {
-                Button {
-                    show(.overview)
+                Menu {
+                    agentMenu(agent)
                 } label: {
                     HStack(spacing: 8) {
                         AgentIcon(
@@ -127,16 +149,20 @@ struct AgentShell: View {
                                 Text(title).font(.caption2).foregroundStyle(.secondary).lineLimit(1)
                             }
                         }
+                        Image(systemName: "chevron.down")
+                            .font(.system(size: 10, weight: .bold))
+                            .foregroundStyle(.tertiary)
                     }
                     .foregroundStyle(.primary)
                     .padding(.leading, 8)
-                    .padding(.trailing, 16)
+                    .padding(.trailing, 14)
                     .frame(height: 44)
                     .glass(in: Capsule())
                 }
+                .menuStyle(.button)
                 .buttonStyle(.plain)
                 .padding(.horizontal, 56)
-                .accessibilityLabel("\(agent.name), show threads")
+                .accessibilityLabel("\(agent.name), agent menu")
             }
         }
         .padding(.horizontal, 16)
@@ -151,6 +177,36 @@ struct AgentShell: View {
         }
     }
 
+    /// What the Agent's name in the header offers: where it stands, its
+    /// pages, and the few things done to an Agent itself.
+    @ViewBuilder private func agentMenu(_ agent: Agent) -> some View {
+        let waiting = workspace.liveApprovals.filter { $0.agentId == agent.id }.count
+        Section(agent.state.note ?? "Awake") {
+            Button("Threads", systemImage: "bubble.left.and.bubble.right") { show(.overview, page: .threads) }
+            Button("Library", systemImage: "folder") { show(.overview, page: .library) }
+            Button(
+                waiting == 0 ? "Approvals" : "Approvals, \(waiting) waiting", systemImage: "hand.raised"
+            ) { showingApprovals = true }
+        }
+        Section {
+            Button("New thread", systemImage: "plus") { startNewThread() }
+            if agent.state.isAsleep {
+                Button("Wake", systemImage: "sunrise") {
+                    Task {
+                        try? await workspace.api.wake(agentId: agent.id)
+                        await workspace.refresh()
+                    }
+                }
+            }
+            Button("Rename", systemImage: "pencil") { renaming = agent.name }
+        }
+    }
+
+    private func rename(to name: String) {
+        guard let agent else { return }
+        Task { renameError = await workspace.rename(agent, to: name) }
+    }
+
     private var needsYou: Bool {
         agentId.map { workspace.threads(agentId: $0).needsYou } ?? false
     }
@@ -161,8 +217,9 @@ struct AgentShell: View {
 
     // MARK: Moving around
 
-    private func show(_ target: Drawer) {
+    private func show(_ target: Drawer, page: Overview.Page? = nil) {
         if target != .closed { dismissKeyboard() }
+        if let page { self.page = page }
         withAnimation(.snappy(duration: 0.32)) { drawer = target }
     }
 
@@ -496,7 +553,7 @@ private struct Sidebar: View, Equatable {
 }
 
 /// A quiet heading over a run of rows.
-private struct SectionTitle: View {
+struct SectionTitle: View {
     let text: String
 
     init(_ text: String) { self.text = text }
@@ -526,13 +583,16 @@ private struct BottomFade: View {
 
 // MARK: - Overview
 
-/// One Agent's threads, grouped by who has the ball. It comes in from the
-/// right as a page of its own, with the way back at the top left.
+/// One Agent's threads, grouped by who has the ball, and its library. It
+/// comes in from the right as a page of its own, with the way back at the
+/// top left.
 private struct Overview: View, Equatable {
     let workspace: Workspace
     let agent: Agent
     /// The thread open behind this page.
     let current: String?
+    let page: Page
+    let setPage: (Page) -> Void
     let open: (AttentionItem) -> Void
     let newThread: () -> Void
     let showApprovals: () -> Void
@@ -540,8 +600,13 @@ private struct Overview: View, Equatable {
 
     @State private var collapsed: Set<AgentThreads.Status> = []
 
+    enum Page: String, CaseIterable {
+        case threads = "Threads"
+        case library = "Library"
+    }
+
     nonisolated static func == (a: Overview, b: Overview) -> Bool {
-        a.workspace === b.workspace && a.agent == b.agent && a.current == b.current
+        a.workspace === b.workspace && a.agent == b.agent && a.current == b.current && a.page == b.page
     }
 
     var body: some View {
@@ -565,6 +630,15 @@ private struct Overview: View, Equatable {
             .padding(.horizontal, 16)
             .padding(.top, 4)
             .padding(.bottom, 8)
+            Picker("Show", selection: Binding(get: { page }, set: setPage)) {
+                ForEach(Page.allCases, id: \.self) { Text($0.rawValue) }
+            }
+            .pickerStyle(.segmented)
+            .padding(.horizontal, 20)
+            .padding(.bottom, 4)
+            if page == .library {
+                LibraryList(workspace: workspace, agent: agent).id(agent.id)
+            } else {
             ScrollView {
                 LazyVStack(alignment: .leading, spacing: 2) {
                     if !threads.looseApprovals.isEmpty {
@@ -631,6 +705,7 @@ private struct Overview: View, Equatable {
                 .padding(.bottom, 96)
             }
             .refreshable { await workspace.refresh() }
+            }
         }
         .overlay(alignment: .bottomTrailing) {
             HStack {
@@ -650,7 +725,7 @@ private struct Overview: View, Equatable {
     }
 }
 
-private struct ThreadRow: View {
+struct ThreadRow: View {
     let row: AgentThreads.Row
 
     var body: some View {

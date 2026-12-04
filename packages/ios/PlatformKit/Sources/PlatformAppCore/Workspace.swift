@@ -159,6 +159,37 @@ public final class Workspace {
         }
     }
 
+    /// The approvals "Deny all" covers: a spending limit is answered on its
+    /// own, as in the browser.
+    public var deniableApprovals: [Approval] { liveApprovals.filter { $0.type != "spend_limit" } }
+
+    public func denyAll() async {
+        let ids = deniableApprovals.map(\.id)
+        guard !ids.isEmpty else { return }
+        do {
+            try await api.dismissApprovals(ids: ids)
+            approvals.removeAll { ids.contains($0.id) }
+        } catch {
+            note(error)
+        }
+        await refresh()
+    }
+
+    /// Renames an Agent. Returns what went wrong, if it did.
+    public func rename(_ agent: Agent, to name: String) async -> String? {
+        let name = name.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !name.isEmpty, name != agent.name else { return nil }
+        do {
+            try await api.rename(agentId: agent.id, to: name)
+        } catch let error as TRPCError {
+            return error.message
+        } catch {
+            return error.localizedDescription
+        }
+        await refresh()
+        return nil
+    }
+
     public func answer(_ approval: Approval, with action: ApprovalAction) async {
         do {
             try await api.answer(approval, with: action)

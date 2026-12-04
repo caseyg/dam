@@ -30,6 +30,57 @@ final class APITests: XCTestCase {
         XCTAssertEqual(request.value(forHTTPHeaderField: "Authorization"), "Bearer tok")
     }
 
+    func testFilesAreReadFromTheAgentsOwnRuntime() async throws {
+        let http = FakeHTTP { request, _ in
+            request.url!.path.hasSuffix("files.listDirs")
+                ? (200, #"{"result":{"data":{"results":[{"path":"work","ok":true,"entries":[{"name":"b.md","type":"file"},{"name":"src","type":"dir"},{"name":"a.md","type":"file"}]}]}}}"#)
+                : (200, ##"{"result":{"data":{"path":"work/a.md","content":"# Hi","binary":false,"mimeType":"text/markdown","mtimeMs":1}}}"##)
+        }
+        let api = PlatformAPI(host: testHost, http: http, token: { "tok" })
+
+        let listing = try await api.directory(agentId: "a1", path: "work")
+        XCTAssertEqual(listing.sorted.map(\.name), ["src", "a.md", "b.md"])
+        XCTAssertEqual(http.requests[0].url?.path, "/api/agents/a1/trpc/files.listDirs")
+        XCTAssertEqual(queryInput(http.requests[0]), ["paths": ["work"]])
+
+        let file = try await api.file(agentId: "a1", path: "work/a.md")
+        XCTAssertEqual(file.content, "# Hi")
+        XCTAssertEqual(queryInput(http.requests[1]), ["path": "work/a.md"])
+        XCTAssertTrue(file.isMarkdown)
+        XCTAssertEqual(file.mtimeMs, 1)
+    }
+
+    func testAnArtifactOpensAtItsShareLinkElseItsPageInTheApp() throws {
+        let decode = { (json: String) in
+            try JSONDecoder().decode(LibraryArtifact.self, from: Data(json.utf8))
+        }
+        let shared = try decode(
+            #"{"id":"ar1","title":"Plan","kind":"markdown","fileName":"plan.md","shareUrl":"https://dam.example.com/a/xyz"}"#)
+        let personal = try decode(
+            #"{"id":"ar 2","title":"Plan","kind":"html","fileName":"plan.html","shareUrl":null}"#)
+        XCTAssertEqual(shared.webURL(host: testHost).absoluteString, "https://dam.example.com/a/xyz")
+        XCTAssertEqual(
+            personal.webURL(host: testHost).absoluteString,
+            testHost.baseURL.absoluteString + "/artifacts/ar%202/view")
+    }
+
+    func testDenyAllAndRenamePostWhatTheBrowserDoes() async throws {
+        let http = FakeHTTP { _, _ in (200, #"{"result":{"data":null}}"#) }
+        let api = PlatformAPI(host: testHost, http: http, token: { "tok" })
+
+        try await api.dismissApprovals(ids: ["ap1", "ap2"])
+        try await api.rename(agentId: "a1", to: "Ops")
+
+        XCTAssertEqual(http.requests[0].url?.path, "/api/trpc/approvals.dismissMany")
+        XCTAssertEqual(
+            JSONValue.parse(String(decoding: http.requests[0].httpBody!, as: UTF8.self)),
+            ["ids": ["ap1", "ap2"]])
+        XCTAssertEqual(http.requests[1].url?.path, "/api/trpc/agents.update")
+        XCTAssertEqual(
+            JSONValue.parse(String(decoding: http.requests[1].httpBody!, as: UTF8.self)),
+            ["id": "a1", "name": "Ops"])
+    }
+
     func testMutationPostsJSONAndMapsRefusal() async throws {
         let http = FakeHTTP { _, _ in
             (403, #"{"error":{"message":"Not yours","code":-32003,"data":{"code":"FORBIDDEN","httpStatus":403}}}"#)
