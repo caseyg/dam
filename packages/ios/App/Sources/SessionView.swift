@@ -66,6 +66,8 @@ struct SessionView: View {
             }
             Composer(model: model, composing: $composing, sendAsNewThread: newThreadAction)
         }
+        // The header, which is not this view's, shows the thread's todos.
+        .preference(key: ThreadPlanKey.self, value: model.transcript.plan)
         .task {
             // The outbox holds the message until the new thread is connected.
             if let firstMessage {
@@ -137,7 +139,8 @@ struct SessionView: View {
                                 .transition(.opacity.combined(with: .offset(y: 6)))
                         }
                     }
-                    if model.isWorking {
+                    // A reply that ends in work already says so itself.
+                    if model.isWorking, model.transcript.messages.last?.endsInLiveActivity != true {
                         WorkingLine().id("working").transition(.opacity)
                     }
                     approvals
@@ -279,15 +282,6 @@ final class NetworkWatch {
     }
 
     deinit { monitor.cancel() }
-}
-
-private struct WorkingLine: View {
-    var body: some View {
-        HStack(spacing: 8) {
-            ProgressView().controlSize(.small)
-            Text("Working").font(.subheadline).foregroundStyle(.secondary)
-        }
-    }
 }
 
 /// The prompts waiting behind the running turn. Each can go back to the

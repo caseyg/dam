@@ -22,6 +22,9 @@ struct AgentShell: View {
     /// The name being typed for an Agent, while it is renamed.
     @State private var renaming: String?
     @State private var renameError: String?
+    /// The open thread's todos, and whether they are laid over it.
+    @State private var plan: [PlanEntry] = []
+    @State private var showingTodos = false
     @Environment(\.scenePhase) private var scenePhase
 
     enum Drawer { case closed, agents, overview }
@@ -115,8 +118,33 @@ struct AgentShell: View {
             }
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity)
+        .onPreferenceChange(ThreadPlanKey.self) { entries in
+            plan = entries
+            if entries.isEmpty { showingTodos = false }
+        }
         .safeAreaInset(edge: .top, spacing: 0) { header }
+        .overlay(alignment: .top) {
+            if showingTodos, let agent, !plan.isEmpty {
+                ZStack(alignment: .top) {
+                    // A tap anywhere else puts the todos away.
+                    Color.black.opacity(0.001).ignoresSafeArea()
+                        .onTapGesture { toggleTodos() }
+                    TodosCard(
+                        title: threads[agent.id]?.title ?? agent.name, entries: plan,
+                        menu: { agentMenu(agent) }, close: { toggleTodos() }
+                    )
+                    .padding(.horizontal, 12)
+                    .padding(.top, 2)
+                }
+                .transition(.opacity.combined(with: .scale(scale: 0.9, anchor: .top)))
+            }
+        }
         .background(Theme.canvas.ignoresSafeArea())
+    }
+
+    private func toggleTodos() {
+        if !showingTodos { dismissKeyboard() }
+        withAnimation(.snappy(duration: 0.28)) { showingTodos.toggle() }
     }
 
     /// The same three controls on every thread: the Agents on the left, the
@@ -137,32 +165,29 @@ struct AgentShell: View {
         }
         .overlay {
             if let agent {
-                Menu {
-                    agentMenu(agent)
-                } label: {
-                    HStack(spacing: 8) {
-                        AgentIcon(
-                            character: workspace.avatar(of: agent), awake: !agent.state.isAsleep, size: 30)
-                        VStack(alignment: .leading, spacing: 0) {
-                            Text(agent.name).font(.subheadline.weight(.semibold)).lineLimit(1)
-                            if let title = threads[agent.id]?.title {
-                                Text(title).font(.caption2).foregroundStyle(.secondary).lineLimit(1)
-                            }
+                // A thread with todos opens them from its name, as Claude
+                // does; one without offers the Agent's menu.
+                Group {
+                    if plan.isEmpty {
+                        Menu {
+                            agentMenu(agent)
+                        } label: {
+                            capsule(agent)
                         }
-                        Image(systemName: "chevron.down")
-                            .font(.system(size: 10, weight: .bold))
-                            .foregroundStyle(.tertiary)
+                        .menuStyle(.button)
+                        .accessibilityLabel("\(agent.name), agent menu")
+                    } else {
+                        Button {
+                            toggleTodos()
+                        } label: {
+                            capsule(agent)
+                        }
+                        .accessibilityLabel(
+                            "\(agent.name), todos, \(plan.done) of \(plan.count) done")
                     }
-                    .foregroundStyle(.primary)
-                    .padding(.leading, 8)
-                    .padding(.trailing, 14)
-                    .frame(height: 44)
-                    .glass(in: Capsule())
                 }
-                .menuStyle(.button)
                 .buttonStyle(.plain)
                 .padding(.horizontal, 56)
-                .accessibilityLabel("\(agent.name), agent menu")
             }
         }
         .padding(.horizontal, 16)
@@ -175,6 +200,39 @@ struct AgentShell: View {
             )
             .ignoresSafeArea(edges: .top)
         }
+    }
+
+    /// The Agent and its thread in the middle of the header, with how far
+    /// the thread's todos are when it has any.
+    private func capsule(_ agent: Agent) -> some View {
+        HStack(spacing: 8) {
+            AgentIcon(character: workspace.avatar(of: agent), awake: !agent.state.isAsleep, size: 30)
+            VStack(alignment: .leading, spacing: 0) {
+                Text(agent.name).font(.subheadline.weight(.semibold)).lineLimit(1)
+                if let title = threads[agent.id]?.title {
+                    Text(title).font(.caption2).foregroundStyle(.secondary).lineLimit(1)
+                }
+            }
+            if plan.isEmpty {
+                Image(systemName: "chevron.down")
+                    .font(.system(size: 10, weight: .bold))
+                    .foregroundStyle(.tertiary)
+            } else {
+                HStack(spacing: 4) {
+                    TodoRing(entries: plan)
+                    Text("\(plan.done)/\(plan.count)")
+                        .font(.caption.weight(.medium).monospacedDigit())
+                        .foregroundStyle(.secondary)
+                        .contentTransition(.numericText())
+                }
+                .animation(.smooth(duration: 0.25), value: plan.done)
+            }
+        }
+        .foregroundStyle(.primary)
+        .padding(.leading, 8)
+        .padding(.trailing, 14)
+        .frame(height: 44)
+        .glass(in: Capsule())
     }
 
     /// What the Agent's name in the header offers: where it stands, its

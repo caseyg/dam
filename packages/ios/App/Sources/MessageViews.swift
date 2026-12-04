@@ -10,6 +10,8 @@ struct MessageView: View, Equatable {
 
     /// The text put up to select a part of.
     @State private var selecting: SelectableText?
+    /// Whether the turn's trace is up on its sheet.
+    @State private var showingTrace = false
 
     nonisolated static func == (a: MessageView, b: MessageView) -> Bool {
         a.message == b.message && a.outbox == b.outbox && a.connected == b.connected
@@ -23,6 +25,10 @@ struct MessageView: View, Equatable {
             }
         }
         .sheet(item: $selecting) { SelectTextView(text: $0.text) }
+        // Built from the message, so the trace grows while the turn runs.
+        .sheet(isPresented: $showingTrace) {
+            TraceView(parts: message.trace, live: message.streaming)
+        }
     }
 
     private var userBubble: some View {
@@ -67,12 +73,12 @@ struct MessageView: View, Equatable {
 
     private var reply: some View {
         VStack(alignment: .leading, spacing: 8) {
-            ForEach(message.parts) { part in
+            ForEach(message.segments) { segment in
                 Group {
-                    switch part {
-                    case .text(_, let text):
-                        // A reply is many parts, tool calls among them; the
-                        // menu belongs to the one piece of prose held.
+                    switch segment {
+                    case .prose(_, let text):
+                        // A reply is many parts; the menu belongs to the
+                        // one piece of prose held.
                         MarkdownText(text: text)
                             .contentShape(
                                 .contextMenuPreview, RoundedRectangle(cornerRadius: 14, style: .continuous)
@@ -86,9 +92,10 @@ struct MessageView: View, Equatable {
                                 }
                                 ShareLink(item: text)
                             }
-                    case .thought(_, let text): ThoughtView(text: text)
-                    case .tool(let call): ToolCallView(call: call)
-                    case .plan(_, let entries): PlanView(entries: entries)
+                    case .activity(let activity):
+                        // The work between the prose is one line here and
+                        // the whole trace on a sheet.
+                        ActivityRow(activity: activity) { showingTrace = true }
                     }
                 }
                 .transition(.opacity)
@@ -106,7 +113,7 @@ struct MessageView: View, Equatable {
             }
         }
         .frame(maxWidth: .infinity, alignment: .leading)
-        .animation(.smooth(duration: 0.2), value: message.parts.count)
+        .animation(.smooth(duration: 0.2), value: message.segments.count)
     }
 }
 
@@ -226,58 +233,105 @@ struct SelectTextView: View {
     }
 }
 
-private struct ThoughtView: View {
-    let text: String
-    @State private var open = false
-
-    var body: some View {
-        DisclosureGroup(isExpanded: $open) {
-            Text(text).font(.callout).foregroundStyle(.secondary)
-                .frame(maxWidth: .infinity, alignment: .leading)
-        } label: {
-            Label("Thinking", systemImage: "brain").font(.caption).foregroundStyle(.secondary)
-        }
-    }
-}
-
-/// A tool call, collapsed to one line until opened.
-private struct ToolCallView: View {
+/// A tool call in the trace: one line until opened, then what went in and
+/// what came out.
+struct ToolCallView: View {
     let call: ToolCall
     @State private var open = false
 
     var body: some View {
-        DisclosureGroup(isExpanded: $open) {
-            VStack(alignment: .leading, spacing: 8) {
-                if let command = call.input?["command"]?.stringValue {
-                    Text(command).font(.caption.monospaced())
-                }
-                ForEach(Array(call.diffs.enumerated()), id: \.offset) { _, diff in
-                    DiffView(diff: diff)
-                }
-                if !call.output.isEmpty {
-                    ScrollView(.horizontal, showsIndicators: false) {
-                        Text(call.output.suffix(4000)).font(.caption.monospaced())
+        VStack(alignment: .leading, spacing: 10) {
+            Button {
+                withAnimation(.snappy(duration: 0.25)) { open.toggle() }
+            } label: {
+                HStack(spacing: 10) {
+                    Group {
+                        if call.isRunning {
+                            ProgressView().controlSize(.mini)
+                        } else {
+                            Image(systemName: call.failed ? "xmark.circle" : icon)
+                                .foregroundStyle(call.failed ? .red : .secondary)
+                        }
                     }
-                    .holdsDrawers()
+                    .frame(width: 18)
+                    Text(call.title.isEmpty ? "Tool" : call.title)
+                        .font(.subheadline)
+                        .lineLimit(open ? 3 : 1)
+                        .multilineTextAlignment(.leading)
+                    Spacer(minLength: 4)
+                    Image(systemName: "chevron.right")
+                        .font(.caption2.weight(.bold))
+                        .foregroundStyle(.tertiary)
+                        .rotationEffect(.degrees(open ? 90 : 0))
                 }
+                .frame(minHeight: 30)
+                .contentShape(Rectangle())
             }
-            .frame(maxWidth: .infinity, alignment: .leading)
-            .padding(.top, 4)
-        } label: {
-            HStack(spacing: 6) {
-                if call.isRunning {
-                    ProgressView().controlSize(.mini)
-                } else {
-                    Image(systemName: call.failed ? "xmark.circle" : icon)
-                        .foregroundStyle(call.failed ? .red : .secondary)
+            .buttonStyle(.plain)
+            if open {
+                VStack(alignment: .leading, spacing: 10) {
+                    if !fields.isEmpty {
+                        block("Input") {
+                            VStack(alignment: .leading, spacing: 8) {
+                                ForEach(fields, id: \.name) { field in
+                                    VStack(alignment: .leading, spacing: 2) {
+                                        if field.name != "command" {
+                                            Text(field.name.capitalized)
+                                                .font(.caption2.weight(.semibold))
+                                                .foregroundStyle(.secondary)
+                                        }
+                                        Text(field.value).font(.caption.monospaced())
+                                    }
+                                }
+                            }
+                        }
+                    }
+                    ForEach(Array(call.diffs.enumerated()), id: \.offset) { _, diff in
+                        block("Edit") { DiffView(diff: diff) }
+                    }
+                    if !call.output.isEmpty {
+                        block("Output") {
+                            ScrollView(.horizontal, showsIndicators: false) {
+                                Text(call.output.suffix(4000)).font(.caption.monospaced())
+                            }
+                        }
+                    }
                 }
-                Text(call.title).font(.subheadline).lineLimit(1).foregroundStyle(.primary)
+                .padding(.leading, 28)
+                .transition(.opacity)
             }
         }
-        .tint(.secondary)
-        .padding(.horizontal, 12)
-        .padding(.vertical, 8)
-        .background(Theme.surface, in: RoundedRectangle(cornerRadius: 12, style: .continuous))
+    }
+
+    /// The call's input as named lines, the command first.
+    private var fields: [(name: String, value: String)] {
+        guard case .object(let object)? = call.input else { return [] }
+        return object.keys.sorted { $0 == "command" || ($1 != "command" && $0 < $1) }.compactMap { key in
+            switch object[key] {
+            case .string(let text)?: return text.isEmpty ? nil : (key, String(text.prefix(2000)))
+            case .int(let number)?: return (key, String(number))
+            case .double(let number)?: return (key, String(number))
+            case .bool(let flag)?: return (key, flag ? "true" : "false")
+            default: return nil
+            }
+        }
+    }
+
+    private func block<Content: View>(_ title: String, @ViewBuilder content: () -> Content) -> some View {
+        VStack(alignment: .leading, spacing: 6) {
+            Text(title).font(.caption.weight(.semibold)).foregroundStyle(.secondary)
+            content()
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .padding(10)
+                .background(Theme.surface, in: RoundedRectangle(cornerRadius: 10, style: .continuous))
+                .contextMenu {
+                    Button("Copy", systemImage: "doc.on.doc") {
+                        UIPasteboard.general.string =
+                            title == "Output"
+                            ? call.output : fields.map(\.value).joined(separator: "\n")
+                    }
+                }
+        }
     }
 
     private var icon: String {
@@ -332,7 +386,7 @@ private struct DiffView: View {
     }
 }
 
-private struct PlanView: View {
+struct PlanView: View {
     let entries: [PlanEntry]
 
     var body: some View {
