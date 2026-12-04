@@ -13,11 +13,34 @@ struct AgentShell: View {
     /// The thread shown per Agent; nil shows a new thread.
     @State private var threads: [String: SessionRoute] = [:]
     @State private var newThread = UUID()
+    /// The first message of the new thread, when one was started by sending.
+    @State private var firstMessage: FirstMessage?
     @State private var drawer: Drawer = .closed
+    @GestureState(resetTransaction: Transaction(animation: .snappy(duration: 0.32)))
+    private var pan = Pan()
+    @State private var lastPan = PanAxis()
     @State private var showingApprovals = false
     @Environment(\.scenePhase) private var scenePhase
 
     enum Drawer { case closed, agents, overview }
+
+    struct FirstMessage: Equatable {
+        let agentId: String
+        let thread: UUID
+        let text: String
+    }
+
+    /// A drag in progress: which way it was judged to go, and how far.
+    struct Pan: Equatable {
+        var sideways: Bool?
+        var distance: CGFloat = 0
+    }
+
+    /// Whether the drag that just ended was a sideways one. A plain box: it
+    /// is written while the gesture updates, which must not redraw anything.
+    final class PanAxis {
+        var sideways = false
+    }
 
     private var remembered: RememberedAgent { RememberedAgent(host: workspace.host) }
     private var agent: Agent? { agentId.flatMap(workspace.agent) }
@@ -25,39 +48,52 @@ struct AgentShell: View {
     var body: some View {
         GeometryReader { geometry in
             let width = geometry.size.width
-            let sidebarWidth = min(width * 0.84, 360)
-            let overviewWidth = min(width * 0.92, 420)
+            let sidebarWidth = min(width * 0.86, 380)
+            let x = position(width: width, sidebarWidth: sidebarWidth)
+            // How far each drawer is open, 0 to 1.
+            let agentsOpen = max(0, x) / sidebarWidth
+            let overviewOpen = max(0, -x) / width
             ZStack(alignment: .topLeading) {
-                main
-                    .offset(x: drawer == .agents ? sidebarWidth : drawer == .overview ? -width * 0.15 : 0)
-                    .overlay {
-                        if drawer != .closed {
-                            Color.black.opacity(0.3).ignoresSafeArea()
-                                .onTapGesture { close() }
-                        }
-                    }
-                    .simultaneousGesture(edgeSwipe(width: width))
                 Sidebar(
                     workspace: workspace, selected: agentId, signOut: signOut,
                     pick: { pick($0) }, open: { open($0) }, newThread: { startNewThread() },
                     showApprovals: { showingApprovals = true }
                 )
                 .frame(width: sidebarWidth)
-                .offset(x: drawer == .agents ? 0 : -sidebarWidth - 20)
-                .gesture(DragGesture().onEnded { if $0.translation.width < -60 { close() } })
+                .offset(x: (agentsOpen - 1) * sidebarWidth * 0.25)
+                .opacity(agentsOpen > 0 ? 1 : 0)
+                .accessibilityHidden(drawer != .agents)
+
+                main
+                    .overlay {
+                        Color.black.opacity(0.28 * max(agentsOpen, overviewOpen)).ignoresSafeArea()
+                            .allowsHitTesting(drawer != .closed)
+                            .onTapGesture { show(.closed) }
+                    }
+                    .mask {
+                        RoundedRectangle(cornerRadius: 38 * agentsOpen, style: .continuous)
+                            .ignoresSafeArea()
+                    }
+                    .shadow(color: .black.opacity(0.2 * agentsOpen), radius: 24)
+                    .offset(x: x >= 0 ? x : x * 0.3)
+                    .accessibilityHidden(drawer != .closed)
+
                 if let agent {
                     Overview(
-                        workspace: workspace, agent: agent,
+                        workspace: workspace, agent: agent, current: threads[agent.id]?.sessionId,
                         open: { open($0) }, newThread: { startNewThread() },
-                        showApprovals: { showingApprovals = true }, close: { close() }
+                        showApprovals: { showingApprovals = true }, close: { show(.closed) }
                     )
-                    .frame(width: overviewWidth)
-                    .offset(x: drawer == .overview ? width - overviewWidth : width + 20)
-                    .gesture(DragGesture().onEnded { if $0.translation.width > 60 { close() } })
+                    .frame(width: width)
+                    .offset(x: width + min(x, 0))
+                    .opacity(overviewOpen > 0 ? 1 : 0)
+                    .accessibilityHidden(drawer != .overview)
                 }
             }
-            .animation(.spring(duration: 0.3), value: drawer)
+            .simultaneousGesture(panning(width: width, sidebarWidth: sidebarWidth))
         }
+        .background(Theme.sidebar.ignoresSafeArea())
+        .tint(Theme.tint)
         .sheet(isPresented: $showingApprovals) { ApprovalsView(workspace: workspace) }
         .task { await workspace.refresh() }
         .task { await workspace.followLiveEvents() }
@@ -71,69 +107,82 @@ struct AgentShell: View {
     // MARK: The Agent's screen
 
     private var main: some View {
-        NavigationStack {
-            Group {
-                if let agent {
-                    let route = threads[agent.id]
-                        ?? SessionRoute(agentId: agent.id, sessionId: nil, title: "New thread")
-                    SessionView(workspace: workspace, route: route)
-                        .id("\(agent.id)/\(route.sessionId ?? newThread.uuidString)")
-                } else if workspace.hasLoaded {
-                    ContentUnavailableView(
-                        "No agents yet", systemImage: "person.crop.circle.badge.questionmark",
-                        description: Text("Create an agent in the browser, then pull to refresh."))
-                } else {
-                    ProgressView()
-                }
+        Group {
+            if let agent {
+                let route = threads[agent.id]
+                    ?? SessionRoute(agentId: agent.id, sessionId: nil, title: "New thread")
+                let first = route.sessionId == nil ? firstMessage : nil
+                SessionView(
+                    workspace: workspace, route: route,
+                    firstMessage: first?.agentId == agent.id && first?.thread == newThread
+                        ? first?.text : nil,
+                    firstMessageSent: { firstMessage = nil },
+                    sendAsNewThread: { startNewThread(sending: $0) }
+                )
+                .id("\(agent.id)/\(route.sessionId ?? newThread.uuidString)")
+            } else if workspace.hasLoaded {
+                ContentUnavailableView(
+                    "No agents yet", systemImage: "person.crop.circle.badge.questionmark",
+                    description: Text("Create an agent in the browser, then pull to refresh."))
+            } else {
+                ProgressView()
             }
-            .navigationBarTitleDisplayMode(.inline)
-            .toolbar { toolbar }
         }
+        .frame(maxWidth: .infinity, maxHeight: .infinity)
+        .safeAreaInset(edge: .top, spacing: 0) { header }
+        .background(Theme.canvas.ignoresSafeArea())
     }
 
-    @ToolbarContentBuilder private var toolbar: some ToolbarContent {
-        ToolbarItem(placement: .topBarLeading) {
-            Button {
-                drawer = .agents
-            } label: {
-                Image(systemName: "line.3.horizontal")
-            }
-            .overlay(alignment: .topTrailing) {
-                if othersNeedYou { Circle().fill(.orange).frame(width: 8, height: 8).offset(x: 4, y: -2) }
-            }
-            .accessibilityLabel("Agents")
+    /// The same three controls on every thread: the Agents on the left, the
+    /// Agent and its thread in the middle, the Agent's threads on the right.
+    private var header: some View {
+        HStack {
+            GlassCircleButton(
+                systemImage: "line.3.horizontal", label: "Agents",
+                badge: othersNeedYou ? Theme.attention : nil
+            ) { show(.agents) }
+            Spacer()
+            GlassCircleButton(
+                systemImage: "list.bullet",
+                label: needsYou ? "Threads, something waits on you" : "Threads",
+                badge: needsYou ? Theme.attention : nil
+            ) { show(.overview) }
+            .disabled(agent == nil)
         }
-        ToolbarItem(placement: .principal) {
+        .overlay {
             if let agent {
                 Button {
-                    drawer = .overview
+                    show(.overview)
                 } label: {
-                    VStack(spacing: 1) {
-                        HStack(spacing: 6) {
-                            AgentIcon(agent: agent, size: 22)
-                            Text(agent.name).font(.headline).foregroundStyle(.primary).lineLimit(1)
-                        }
-                        if let title = threads[agent.id]?.title {
-                            Text(title).font(.caption2).foregroundStyle(.secondary).lineLimit(1)
+                    HStack(spacing: 8) {
+                        AgentIcon(agent: agent, size: 26)
+                        VStack(alignment: .leading, spacing: 0) {
+                            Text(agent.name).font(.subheadline.weight(.semibold)).lineLimit(1)
+                            if let title = threads[agent.id]?.title {
+                                Text(title).font(.caption2).foregroundStyle(.secondary).lineLimit(1)
+                            }
                         }
                     }
+                    .foregroundStyle(.primary)
+                    .padding(.leading, 9)
+                    .padding(.trailing, 16)
+                    .frame(height: 44)
+                    .glass(in: Capsule())
                 }
+                .buttonStyle(.plain)
+                .padding(.horizontal, 56)
                 .accessibilityLabel("\(agent.name), show threads")
             }
         }
-        ToolbarItem(placement: .topBarTrailing) {
-            Button {
-                drawer = .overview
-            } label: {
-                Image(systemName: "checklist")
-                    .overlay(alignment: .topTrailing) {
-                        if needsYou {
-                            Circle().fill(.blue).frame(width: 8, height: 8).offset(x: 4, y: -3)
-                        }
-                    }
-            }
-            .accessibilityLabel(needsYou ? "Threads, something waits on you" : "Threads")
-            .disabled(agent == nil)
+        .padding(.horizontal, 16)
+        .padding(.top, 4)
+        .padding(.bottom, 10)
+        .background {
+            LinearGradient(
+                stops: [.init(color: Theme.canvas, location: 0.55), .init(color: Theme.canvas.opacity(0), location: 1)],
+                startPoint: .top, endPoint: .bottom
+            )
+            .ignoresSafeArea(edges: .top)
         }
     }
 
@@ -147,18 +196,55 @@ struct AgentShell: View {
 
     // MARK: Moving around
 
-    private func edgeSwipe(width: CGFloat) -> some Gesture {
-        DragGesture(minimumDistance: 24).onEnded { value in
-            guard drawer == .closed, abs(value.translation.height) < 80 else { return }
-            if value.startLocation.x < 30, value.translation.width > 60 {
-                drawer = .agents
-            } else if value.startLocation.x > width - 30 || value.translation.width < -120 {
-                if value.translation.width < -60 { drawer = .overview }
-            }
-        }
+    /// Where the conversation sits: 0 at rest, to the right while the
+    /// Agents show, a screen to the left while the threads do. A drag adds
+    /// to it, so the panels follow the finger.
+    private func position(width: CGFloat, sidebarWidth: CGFloat) -> CGFloat {
+        let rest: CGFloat = drawer == .agents ? sidebarWidth : drawer == .overview ? -width : 0
+        return min(max(rest + pan.distance, agent == nil ? 0 : -width), sidebarWidth)
     }
 
-    private func close() { drawer = .closed }
+    private func panning(width: CGFloat, sidebarWidth: CGFloat) -> some Gesture {
+        DragGesture(minimumDistance: 12)
+            .updating($pan) { value, pan, _ in
+                if pan.sideways == nil {
+                    let moved = value.translation
+                    let sideways = abs(moved.width) > abs(moved.height) * 1.4 && DrawerLock.scrolling == 0
+                    pan.sideways = sideways
+                    lastPan.sideways = sideways
+                    if sideways { dismissKeyboard() }
+                }
+                if pan.sideways == true { pan.distance = value.translation.width }
+            }
+            .onEnded { value in
+                guard lastPan.sideways else { return }
+                lastPan.sideways = false
+                // Settle where a flick would carry it, one stop at most.
+                let rest: CGFloat = drawer == .agents ? sidebarWidth : drawer == .overview ? -width : 0
+                let landing = rest + value.predictedEndTranslation.width
+                let target: Drawer
+                switch drawer {
+                case .closed:
+                    target = landing > sidebarWidth / 2 ? .agents
+                        : landing < -width / 2 && agent != nil ? .overview : .closed
+                case .agents: target = landing < sidebarWidth / 2 ? .closed : .agents
+                case .overview: target = landing > -width / 2 ? .closed : .overview
+                }
+                show(target)
+            }
+    }
+
+    private func show(_ target: Drawer) {
+        if target != .closed { dismissKeyboard() }
+        withAnimation(.snappy(duration: 0.32)) { drawer = target }
+    }
+
+    private func close() { show(.closed) }
+
+    private func dismissKeyboard() {
+        UIApplication.shared.sendAction(
+            #selector(UIResponder.resignFirstResponder), to: nil, from: nil, for: nil)
+    }
 
     private func chooseAgent() {
         guard agentId == nil || agent == nil else { return }
@@ -190,29 +276,14 @@ struct AgentShell: View {
         close()
     }
 
-    private func startNewThread() {
+    /// Shows a new thread on the Agent. With text, the thread starts by
+    /// sending it.
+    private func startNewThread(sending text: String? = nil) {
         guard let agentId else { return }
         threads[agentId] = nil
         newThread = UUID()
+        firstMessage = text.map { FirstMessage(agentId: agentId, thread: newThread, text: $0) }
         close()
-    }
-}
-
-/// An Agent's mark: its initial on a colour picked from its id.
-struct AgentIcon: View {
-    let agent: Agent
-    var size: CGFloat = 28
-
-    private static let colors: [Color] = [.blue, .indigo, .purple, .pink, .orange, .teal, .green, .brown]
-
-    var body: some View {
-        let index = agent.id.unicodeScalars.reduce(0) { ($0 &* 31 &+ Int($1.value)) & 0xFFFF }
-        Text(agent.name.first.map { String($0).uppercased() } ?? "?")
-            .font(.system(size: size * 0.5, weight: .semibold, design: .rounded))
-            .foregroundStyle(.white)
-            .frame(width: size, height: size)
-            .background(Self.colors[index % Self.colors.count].gradient, in: Circle())
-            .accessibilityHidden(true)
     }
 }
 
@@ -229,6 +300,7 @@ private struct Sidebar: View {
 
     @State private var searching = false
     @State private var query = ""
+    @FocusState private var searchFocused: Bool
 
     private var appName: String {
         Bundle.main.object(forInfoDictionaryKey: "CFBundleDisplayName") as? String ?? "Agents"
@@ -237,91 +309,112 @@ private struct Sidebar: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 0) {
             HStack {
-                Text(appName).font(.title2.weight(.bold))
+                Text(appName).font(.system(size: 28, weight: .bold))
                 Spacer()
-                Button {
-                    withAnimation { searching.toggle() }
+                GlassCircleButton(
+                    systemImage: searching ? "xmark" : "magnifyingglass",
+                    label: searching ? "Stop searching" : "Search"
+                ) {
+                    withAnimation(.snappy(duration: 0.25)) { searching.toggle() }
+                    searchFocused = searching
                     if !searching { query = "" }
-                } label: {
-                    Image(systemName: searching ? "xmark" : "magnifyingglass")
                 }
-                .accessibilityLabel(searching ? "Stop searching" : "Search")
             }
-            .padding(.horizontal, 20)
-            .padding(.top, 12)
+            .padding(.leading, 24)
+            .padding(.trailing, 16)
+            .padding(.top, 4)
+            .padding(.bottom, 8)
             if searching {
-                TextField("Search agents and threads", text: $query)
-                    .textFieldStyle(.roundedBorder)
-                    .padding(.horizontal, 20)
-                    .padding(.top, 8)
+                HStack(spacing: 8) {
+                    Image(systemName: "magnifyingglass").foregroundStyle(.secondary)
+                    TextField("Search agents and threads", text: $query)
+                        .focused($searchFocused)
+                        .autocorrectionDisabled()
+                }
+                .padding(.horizontal, 14)
+                .frame(height: 44)
+                .background(Theme.surface, in: Capsule())
+                .padding(.horizontal, 16)
+                .padding(.bottom, 8)
+                .transition(.opacity.combined(with: .move(edge: .top)))
             }
-            List {
-                Section("Agents") {
+            ScrollView {
+                LazyVStack(alignment: .leading, spacing: 2) {
+                    SectionTitle("Agents")
                     ForEach(agents) { agent in
                         Button {
                             pick(agent)
                         } label: {
                             HStack(spacing: 12) {
                                 AgentIcon(agent: agent)
-                                Text(agent.name).foregroundStyle(.primary).lineLimit(1)
-                                Spacer()
+                                Text(agent.name)
+                                    .font(.body.weight(agent.id == selected ? .semibold : .regular))
+                                    .lineLimit(1)
+                                Spacer(minLength: 8)
                                 if workspace.threads(agentId: agent.id).needsYou {
-                                    Circle().fill(.orange).frame(width: 8, height: 8)
-                                }
-                                if !agent.state.isAwake {
-                                    Image(systemName: "moon.zzz").font(.caption).foregroundStyle(.secondary)
+                                    Circle().fill(Theme.attention).frame(width: 8, height: 8)
+                                        .accessibilityLabel("Waiting on you")
+                                } else if !agent.state.isAwake {
+                                    Image(systemName: "moon.fill").font(.caption)
+                                        .foregroundStyle(.tertiary)
+                                        .accessibilityLabel("Asleep")
                                 }
                             }
                         }
-                        .listRowBackground(
-                            agent.id == selected ? Color.accentColor.opacity(0.14) : Color.clear)
+                        .buttonStyle(RowButtonStyle(selected: agent.id == selected))
                     }
-                }
-                if !recents.isEmpty {
-                    Section("Recents") {
+                    if !recents.isEmpty {
+                        SectionTitle("Recents")
                         ForEach(recents) { item in
                             Button {
                                 open(item)
                             } label: {
-                                VStack(alignment: .leading, spacing: 2) {
-                                    Text(item.title?.isEmpty == false ? item.title! : "New thread")
-                                        .foregroundStyle(.primary).lineLimit(1)
-                                    Text(workspace.agent(item.agentId)?.name ?? "Agent")
-                                        .font(.caption).foregroundStyle(.secondary).lineLimit(1)
+                                HStack(spacing: 10) {
+                                    ThreadGlyph(item: item)
+                                    VStack(alignment: .leading, spacing: 2) {
+                                        Text(item.title?.isEmpty == false ? item.title! : "New thread")
+                                            .font(.callout.weight(item.isUnread ? .semibold : .regular))
+                                            .lineLimit(1)
+                                        Text(workspace.agent(item.agentId)?.name ?? "Agent")
+                                            .font(.footnote).foregroundStyle(.secondary).lineLimit(1)
+                                    }
                                 }
                             }
-                            .listRowBackground(Color.clear)
+                            .buttonStyle(RowButtonStyle())
                         }
                     }
                 }
+                .padding(.horizontal, 12)
+                .padding(.bottom, 96)
             }
-            .listStyle(.plain)
-            .scrollContentBackground(.hidden)
+            .scrollDismissesKeyboard(.immediately)
             .refreshable { await workspace.refresh() }
+        }
+        .overlay(alignment: .bottom) {
             HStack {
                 Menu {
                     Text(workspace.host.baseURL.host ?? workspace.host.baseURL.absoluteString)
                     Button("Approvals", systemImage: "hand.raised", action: showApprovals)
                     Button("Sign out", systemImage: "rectangle.portrait.and.arrow.right", role: .destructive, action: signOut)
                 } label: {
-                    Image(systemName: "person.crop.circle").font(.title2)
+                    Image(systemName: "person")
+                        .font(.system(size: 17, weight: .medium))
+                        .foregroundStyle(.primary)
+                        .frame(width: 44, height: 44)
+                        .glass(in: Circle())
                 }
+                .menuStyle(.button)
+                .buttonStyle(.plain)
                 .accessibilityLabel("Account")
                 Spacer()
-                Button(action: newThread) {
-                    Label("New thread", systemImage: "plus")
-                        .font(.subheadline.weight(.semibold))
-                        .padding(.horizontal, 16)
-                        .padding(.vertical, 10)
-                        .background(Color.accentColor, in: Capsule())
-                        .foregroundStyle(.white)
-                }
-                .disabled(selected == nil)
+                NewThreadPill(action: newThread).disabled(selected == nil)
             }
-            .padding(.horizontal, 20)
-            .padding(.vertical, 12)
+            .padding(.horizontal, 16)
+            .padding(.top, 28)
+            .padding(.bottom, 8)
+            .background { BottomFade() }
         }
-        .background(Color(.systemGroupedBackground).ignoresSafeArea())
+        .background(Theme.sidebar.ignoresSafeArea())
     }
 
     private var agents: [Agent] {
@@ -336,12 +429,44 @@ private struct Sidebar: View {
     }
 }
 
+/// A quiet heading over a run of rows.
+private struct SectionTitle: View {
+    let text: String
+
+    init(_ text: String) { self.text = text }
+
+    var body: some View {
+        Text(text)
+            .font(.footnote.weight(.semibold))
+            .foregroundStyle(.secondary)
+            .padding(.horizontal, 12)
+            .padding(.top, 18)
+            .padding(.bottom, 6)
+            .accessibilityAddTraits(.isHeader)
+    }
+}
+
+/// Lets the rows fade out under the controls at the bottom of a drawer.
+private struct BottomFade: View {
+    var body: some View {
+        LinearGradient(
+            stops: [.init(color: Theme.sidebar.opacity(0), location: 0), .init(color: Theme.sidebar, location: 0.45)],
+            startPoint: .top, endPoint: .bottom
+        )
+        .ignoresSafeArea(edges: .bottom)
+        .allowsHitTesting(false)
+    }
+}
+
 // MARK: - Overview
 
-/// One Agent's threads, grouped by who has the ball.
+/// One Agent's threads, grouped by who has the ball. It comes in from the
+/// right as a page of its own, with the way back at the top left.
 private struct Overview: View {
     let workspace: Workspace
     let agent: Agent
+    /// The thread open behind this page.
+    let current: String?
     let open: (AttentionItem) -> Void
     let newThread: () -> Void
     let showApprovals: () -> Void
@@ -352,68 +477,105 @@ private struct Overview: View {
     var body: some View {
         let threads = workspace.threads(agentId: agent.id)
         VStack(spacing: 0) {
-            HStack(spacing: 10) {
-                AgentIcon(agent: agent)
-                VStack(alignment: .leading, spacing: 0) {
-                    Text(agent.name).font(.headline).lineLimit(1)
-                    Text("Threads").font(.caption).foregroundStyle(.secondary)
-                }
+            HStack {
+                GlassCircleButton(systemImage: "chevron.left", label: "Back to the thread", action: close)
                 Spacer()
-                Button(action: newThread) {
-                    Image(systemName: "square.and.pencil").font(.title3)
-                }
-                .accessibilityLabel("New thread")
-                Button(action: close) {
-                    Image(systemName: "xmark.circle.fill").font(.title3).foregroundStyle(.secondary)
-                }
-                .accessibilityLabel("Close")
+                // Keeps the title centred.
+                Color.clear.frame(width: 44, height: 44)
             }
-            .padding(.horizontal, 20)
-            .padding(.vertical, 12)
-            List {
-                if !threads.looseApprovals.isEmpty {
-                    Section {
+            .overlay {
+                HStack(spacing: 8) {
+                    AgentIcon(agent: agent, size: 26)
+                    Text(agent.name).font(.headline).lineLimit(1)
+                }
+                .padding(.horizontal, 56)
+                .accessibilityAddTraits(.isHeader)
+            }
+            .padding(.horizontal, 16)
+            .padding(.top, 4)
+            .padding(.bottom, 8)
+            ScrollView {
+                LazyVStack(alignment: .leading, spacing: 2) {
+                    if !threads.looseApprovals.isEmpty {
                         Button(action: showApprovals) {
-                            Label(
-                                threads.looseApprovals.count == 1
-                                    ? threads.looseApprovals[0].headline
-                                    : "\(threads.looseApprovals.count) decisions wait on you",
-                                systemImage: "hand.raised.fill")
-                        }
-                        .tint(.orange)
-                    }
-                }
-                ForEach(AgentThreads.Status.allCases, id: \.self) { status in
-                    let rows = threads.rows(status)
-                    if !rows.isEmpty {
-                        Section(isExpanded: expanded(status)) {
-                            ForEach(rows) { row in
-                                Button { open(row.item) } label: { ThreadRow(row: row) }
+                            HStack(spacing: 12) {
+                                ThreadGlyph(.approval)
+                                Text(
+                                    threads.looseApprovals.count == 1
+                                        ? threads.looseApprovals[0].headline
+                                        : "\(threads.looseApprovals.count) decisions wait on you"
+                                )
+                                .font(.callout.weight(.medium))
+                                .lineLimit(2)
+                                Spacer(minLength: 8)
+                                Image(systemName: "chevron.right").font(.footnote.weight(.semibold))
+                                    .foregroundStyle(.tertiary)
                             }
-                        } header: {
-                            Text("\(status.rawValue) · \(rows.count)")
+                            .padding(14)
+                            .background(Theme.surface, in: RoundedRectangle(cornerRadius: 16, style: .continuous))
+                        }
+                        .buttonStyle(.plain)
+                        .padding(.top, 8)
+                    }
+                    ForEach(AgentThreads.Status.allCases, id: \.self) { status in
+                        let rows = threads.rows(status)
+                        if !rows.isEmpty {
+                            Button {
+                                withAnimation(.snappy(duration: 0.25)) { toggle(status) }
+                            } label: {
+                                HStack(spacing: 6) {
+                                    Text(status.rawValue).foregroundStyle(.secondary)
+                                    Text("\(rows.count)").foregroundStyle(.tertiary)
+                                    Spacer()
+                                    Image(systemName: "chevron.down")
+                                        .font(.caption2.weight(.bold))
+                                        .foregroundStyle(.tertiary)
+                                        .rotationEffect(.degrees(collapsed.contains(status) ? -90 : 0))
+                                }
+                                .font(.footnote.weight(.semibold))
+                                .padding(.horizontal, 12)
+                                .padding(.top, 18)
+                                .padding(.bottom, 6)
+                                .contentShape(Rectangle())
+                            }
+                            .buttonStyle(.plain)
+                            .accessibilityAddTraits(.isHeader)
+                            if !collapsed.contains(status) {
+                                ForEach(rows) { row in
+                                    Button { open(row.item) } label: { ThreadRow(row: row) }
+                                        .buttonStyle(RowButtonStyle(selected: row.item.sessionId == current))
+                                }
+                            }
                         }
                     }
-                }
-                if threads.groups.values.allSatisfy(\.isEmpty) && threads.looseApprovals.isEmpty {
-                    ContentUnavailableView {
-                        Label("No threads yet", systemImage: "bubble.left.and.bubble.right")
-                    } actions: {
-                        Button("New thread", action: newThread)
+                    if threads.groups.values.allSatisfy(\.isEmpty) && threads.looseApprovals.isEmpty {
+                        ContentUnavailableView(
+                            "No threads yet", systemImage: "bubble.left.and.bubble.right",
+                            description: Text("Start one below.")
+                        )
+                        .padding(.top, 80)
                     }
-                    .listRowBackground(Color.clear)
                 }
+                .padding(.horizontal, 12)
+                .padding(.bottom, 96)
             }
-            .listStyle(.sidebar)
             .refreshable { await workspace.refresh() }
         }
-        .background(Color(.systemGroupedBackground).ignoresSafeArea())
+        .overlay(alignment: .bottomTrailing) {
+            HStack {
+                Spacer()
+                NewThreadPill(action: newThread)
+            }
+            .padding(.horizontal, 16)
+            .padding(.top, 28)
+            .padding(.bottom, 8)
+            .background { BottomFade() }
+        }
+        .background(Theme.sidebar.ignoresSafeArea())
     }
 
-    private func expanded(_ status: AgentThreads.Status) -> Binding<Bool> {
-        Binding(
-            get: { !collapsed.contains(status) },
-            set: { if $0 { collapsed.remove(status) } else { collapsed.insert(status) } })
+    private func toggle(_ status: AgentThreads.Status) {
+        if collapsed.contains(status) { collapsed.remove(status) } else { collapsed.insert(status) }
     }
 }
 
@@ -421,36 +583,23 @@ private struct ThreadRow: View {
     let row: AgentThreads.Row
 
     var body: some View {
-        HStack(alignment: .center, spacing: 12) {
-            icon.frame(width: 20)
-            VStack(alignment: .leading, spacing: 2) {
+        HStack(alignment: .top, spacing: 10) {
+            ThreadGlyph(row: row)
+            VStack(alignment: .leading, spacing: 3) {
                 HStack(alignment: .firstTextBaseline) {
                     Text(row.title)
-                        .font(.body.weight(row.item.isUnread ? .semibold : .regular))
-                        .foregroundStyle(.primary)
+                        .font(.callout.weight(row.item.isUnread || row.status == .waiting ? .semibold : .regular))
                         .lineLimit(1)
                     Spacer(minLength: 8)
                     Text(row.item.lastActivity, format: .relative(presentation: .numeric, unitsStyle: .narrow))
-                        .font(.caption)
-                        .foregroundStyle(.secondary)
+                        .font(.footnote)
+                        .foregroundStyle(.tertiary)
                 }
                 if let subtitle = row.subtitle {
-                    Text(subtitle).font(.subheadline).foregroundStyle(.secondary).lineLimit(1)
+                    Text(subtitle).font(.footnote).foregroundStyle(.secondary).lineLimit(2)
                 }
             }
         }
-        .padding(.vertical, 2)
-    }
-
-    @ViewBuilder private var icon: some View {
-        switch row.status {
-        case .waiting:
-            Image(systemName: "circle.lefthalf.filled").foregroundStyle(.orange)
-        case .working:
-            ProgressView().controlSize(.small)
-        case .recent:
-            Image(systemName: row.pinned ? "pin.fill" : "checkmark.circle")
-                .foregroundStyle(row.item.isUnread ? Color.accentColor : Color.secondary)
-        }
+        .padding(.vertical, 1)
     }
 }

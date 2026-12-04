@@ -18,15 +18,16 @@ struct MessageView: View {
     private var userBubble: some View {
         VStack(alignment: .trailing, spacing: 3) {
             Text(message.text)
-                .padding(.horizontal, 12)
-                .padding(.vertical, 8)
-                .background(Color.accentColor.opacity(0.15), in: RoundedRectangle(cornerRadius: 16))
+                .padding(.horizontal, 14)
+                .padding(.vertical, 9)
+                .background(Theme.surface, in: RoundedRectangle(cornerRadius: 20, style: .continuous))
                 .opacity(message.unconfirmed || outbox != nil ? 0.6 : 1)
                 .textSelection(.enabled)
             if let status {
                 Text(status).font(.caption2).foregroundStyle(failed ? Color.red : Color.secondary)
             }
         }
+        .padding(.leading, 48)
         .frame(maxWidth: .infinity, alignment: .trailing)
     }
 
@@ -90,8 +91,9 @@ struct MarkdownText: View {
                     ScrollView(.horizontal, showsIndicators: false) {
                         Text(block.text).font(.callout.monospaced()).textSelection(.enabled)
                     }
-                    .padding(10)
-                    .background(Color(.secondarySystemBackground), in: RoundedRectangle(cornerRadius: 8))
+                    .holdsDrawers()
+                    .padding(12)
+                    .background(Theme.surface, in: RoundedRectangle(cornerRadius: 12, style: .continuous))
                 } else {
                     Text(Self.inline(block.text)).textSelection(.enabled)
                 }
@@ -160,6 +162,7 @@ private struct ToolCallView: View {
                     ScrollView(.horizontal, showsIndicators: false) {
                         Text(call.output.suffix(4000)).font(.caption.monospaced())
                     }
+                    .holdsDrawers()
                 }
             }
             .frame(maxWidth: .infinity, alignment: .leading)
@@ -175,9 +178,10 @@ private struct ToolCallView: View {
                 Text(call.title).font(.subheadline).lineLimit(1).foregroundStyle(.primary)
             }
         }
-        .padding(.horizontal, 10)
-        .padding(.vertical, 6)
-        .background(Color(.secondarySystemBackground), in: RoundedRectangle(cornerRadius: 10))
+        .tint(.secondary)
+        .padding(.horizontal, 12)
+        .padding(.vertical, 8)
+        .background(Theme.surface, in: RoundedRectangle(cornerRadius: 12, style: .continuous))
     }
 
     private var icon: String {

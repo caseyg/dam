@@ -16,14 +16,25 @@ struct SessionRoute: Hashable {
 struct SessionView: View {
     let route: SessionRoute
     let workspace: Workspace
+    /// A message this new thread starts by sending, and the note that it went.
+    var firstMessage: String? = nil
+    var firstMessageSent: () -> Void = {}
+    /// Starts another thread with the text, instead of sending it here.
+    var sendAsNewThread: ((String) -> Void)? = nil
     @State private var model: SessionModel
     @State private var network = NetworkWatch()
     @FocusState private var composing: Bool
     @Environment(\.scenePhase) private var scenePhase
 
-    init(workspace: Workspace, route: SessionRoute) {
+    init(
+        workspace: Workspace, route: SessionRoute, firstMessage: String? = nil,
+        firstMessageSent: @escaping () -> Void = {}, sendAsNewThread: ((String) -> Void)? = nil
+    ) {
         self.route = route
         self.workspace = workspace
+        self.firstMessage = firstMessage
+        self.firstMessageSent = firstMessageSent
+        self.sendAsNewThread = sendAsNewThread
         _model = State(
             initialValue: SessionModel(
                 workspace: workspace, agentId: route.agentId, sessionId: route.sessionId,
@@ -34,20 +45,32 @@ struct SessionView: View {
         VStack(spacing: 0) {
             if let banner { StatusBanner(banner: banner) { model.retryNow() } }
             transcript
-            Divider()
             if !model.transcript.queue.isEmpty { QueueStrip(model: model) }
             ForEach(model.permissions) { request in
                 PermissionCard(request: request) { optionId in
                     Task { await model.answer(request, optionId: optionId) }
                 }
             }
-            Composer(model: model, composing: $composing)
+            Composer(model: model, composing: $composing, sendAsNewThread: newThreadAction)
         }
-        .task { await model.open() }
-        .onAppear { if route.sessionId == nil { composing = true } }
+        .task {
+            // The outbox holds the message until the new thread is connected.
+            if let firstMessage {
+                firstMessageSent()
+                model.draft = firstMessage
+                await model.send()
+            }
+            await model.open()
+        }
+        .onAppear { if route.sessionId == nil && firstMessage == nil { composing = true } }
         .onDisappear { model.close() }
         .onChange(of: scenePhase) { _, phase in if phase == .active { model.retryNow() } }
         .onChange(of: network.online) { _, online in if online { model.retryNow() } }
+    }
+
+    /// Nothing to split off from a thread that has not started.
+    private var newThreadAction: ((String) -> Void)? {
+        route.sessionId == nil && model.transcript.isEmpty ? nil : sendAsNewThread
     }
 
     private var banner: StatusBanner.Banner? {
@@ -74,7 +97,8 @@ struct SessionView: View {
                     approvals
                     Color.clear.frame(height: 1).id("end")
                 }
-                .padding()
+                .padding(.horizontal, 20)
+                .padding(.vertical, 12)
             }
             .overlay { if model.transcript.isEmpty { emptyState } }
             .scrollDismissesKeyboard(.interactively)
@@ -129,8 +153,8 @@ struct SessionView: View {
             ApprovalCard(approval: approval, agentName: "Waiting on you") { action in
                 await workspace.answer(approval, with: action)
             }
-            .padding(12)
-            .background(.orange.opacity(0.08), in: RoundedRectangle(cornerRadius: 14))
+            .padding(14)
+            .background(Theme.surface, in: RoundedRectangle(cornerRadius: 18, style: .continuous))
             .id("approval-\(approval.id)")
         }
     }
@@ -159,10 +183,9 @@ struct StatusBanner: View {
             if banner.retry { Button("Retry", action: retry).fontWeight(.semibold) }
         }
         .font(.footnote)
-        .padding(.horizontal)
+        .padding(.horizontal, 20)
         .padding(.vertical, 6)
         .frame(maxWidth: .infinity)
-        .background(.bar)
         .transition(.move(edge: .top).combined(with: .opacity))
     }
 }
@@ -187,7 +210,7 @@ final class NetworkWatch {
 private struct WorkingLine: View {
     var body: some View {
         HStack(spacing: 8) {
-            ProgressView().controlSize(.small)
+            Spinner()
             Text("Working").font(.subheadline).foregroundStyle(.secondary)
         }
     }
@@ -220,9 +243,8 @@ private struct QueueStrip: View {
                 }
             }
         }
-        .padding(.horizontal)
+        .padding(.horizontal, 20)
         .padding(.vertical, 8)
-        .background(.thinMaterial)
     }
 }
 
@@ -245,24 +267,29 @@ private struct PermissionCard: View {
                             answer(option.optionId)
                         }
                         .buttonStyle(.bordered)
+                        .tint(option.isAllow ? nil : .red)
                     }
                 }
             }
         }
-        .padding()
+        .padding(14)
         .frame(maxWidth: .infinity, alignment: .leading)
-        .background(.orange.opacity(0.12))
+        .background(Theme.surface, in: RoundedRectangle(cornerRadius: 18, style: .continuous))
+        .padding(.horizontal, 12)
+        .padding(.bottom, 8)
     }
 }
 
 private struct Composer: View {
     @Bindable var model: SessionModel
     var composing: FocusState<Bool>.Binding
+    /// Offered on a long press of Send, when another thread can be started.
+    var sendAsNewThread: ((String) -> Void)?
 
     var body: some View {
         VStack(alignment: .leading, spacing: 4) {
             if let error = model.sendError {
-                Text(error).font(.caption).foregroundStyle(.red)
+                Text(error).font(.caption).foregroundStyle(.red).padding(.horizontal, 8)
             }
             HStack(alignment: .bottom, spacing: 8) {
                 TextField(
@@ -271,32 +298,70 @@ private struct Composer: View {
                 )
                 .lineLimit(1...6)
                 .focused(composing)
-                .padding(.horizontal, 12)
-                .padding(.vertical, 8)
-                .background(Color(.secondarySystemBackground), in: RoundedRectangle(cornerRadius: 18))
+                .padding(.leading, 16)
+                .padding(.vertical, 13)
 
                 // While the agent works, Stop takes Send's place until there
                 // is text to queue.
-                if model.isWorking && !model.canSend {
-                    Button {
-                        Task { await model.stop() }
-                    } label: {
-                        Image(systemName: "stop.circle.fill").font(.title)
+                Group {
+                    if model.isWorking && !model.canSend {
+                        Button {
+                            Task { await model.stop() }
+                        } label: {
+                            ComposerMark(systemImage: "stop.fill", enabled: true)
+                        }
+                        .accessibilityLabel("Stop")
+                    } else if let sendAsNewThread {
+                        // A tap sends; holding offers the other place to send.
+                        Menu {
+                            Button("Send here", systemImage: "arrow.up") { send() }
+                            Button("New thread", systemImage: "plus.bubble") {
+                                let text = model.draft.trimmingCharacters(in: .whitespacesAndNewlines)
+                                model.draft = ""
+                                sendAsNewThread(text)
+                            }
+                        } label: {
+                            ComposerMark(systemImage: "arrow.up", enabled: model.canSend)
+                        } primaryAction: {
+                            send()
+                        }
+                        .disabled(!model.canSend)
+                        .accessibilityLabel("Send")
+                        .accessibilityHint("Hold to send as a new thread")
+                    } else {
+                        Button(action: send) {
+                            ComposerMark(systemImage: "arrow.up", enabled: model.canSend)
+                        }
+                        .disabled(!model.canSend)
+                        .accessibilityLabel("Send")
                     }
-                    .tint(.red)
-                    .accessibilityLabel("Stop")
-                } else {
-                    Button {
-                        Task { await model.send() }
-                    } label: {
-                        Image(systemName: "arrow.up.circle.fill").font(.title)
-                    }
-                    .disabled(!model.canSend)
-                    .accessibilityLabel("Send")
                 }
+                .buttonStyle(.plain)
+                .padding(6)
             }
+            .glass(in: RoundedRectangle(cornerRadius: 24, style: .continuous))
         }
-        .padding(.horizontal)
-        .padding(.vertical, 8)
+        .padding(.horizontal, 12)
+        .padding(.top, 4)
+        .padding(.bottom, 8)
+    }
+
+    private func send() {
+        Task { await model.send() }
+    }
+}
+
+/// The round mark at the end of the composer.
+private struct ComposerMark: View {
+    let systemImage: String
+    let enabled: Bool
+
+    var body: some View {
+        Image(systemName: systemImage)
+            .font(.system(size: 15, weight: .bold))
+            .foregroundStyle(Color(.systemBackground))
+            .frame(width: 34, height: 34)
+            .background(Color.primary.opacity(enabled ? 1 : 0.2), in: Circle())
+            .contentShape(Circle())
     }
 }

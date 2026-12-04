@@ -63,6 +63,7 @@ struct ApprovalCard: View {
                         run(action)
                     }
                     .buttonStyle(.bordered)
+                    .tint(action.isDestructive ? .red : nil)
                 }
                 let standing = approval.actions.filter { $0 == .allowAlways || $0 == .denyAlways }
                 if approval.actions == [.allowAlways, .deny], let allow = standing.first {
