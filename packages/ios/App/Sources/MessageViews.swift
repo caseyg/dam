@@ -8,11 +8,21 @@ struct MessageView: View, Equatable {
     var outbox: OutboxItem? = nil
     var connected = true
 
+    /// The text put up to select a part of.
+    @State private var selecting: SelectableText?
+
+    nonisolated static func == (a: MessageView, b: MessageView) -> Bool {
+        a.message == b.message && a.outbox == b.outbox && a.connected == b.connected
+    }
+
     var body: some View {
-        switch message.role {
-        case .user: userBubble
-        case .assistant: reply
+        Group {
+            switch message.role {
+            case .user: userBubble
+            case .assistant: reply
+            }
         }
+        .sheet(item: $selecting) { SelectTextView(text: $0.text) }
     }
 
     private var userBubble: some View {
@@ -22,7 +32,6 @@ struct MessageView: View, Equatable {
                 .padding(.vertical, 9)
                 .background(Theme.surface, in: RoundedRectangle(cornerRadius: 20, style: .continuous))
                 .opacity(message.unconfirmed || outbox != nil ? 0.6 : 1)
-                .textSelection(.enabled)
             if let status {
                 Text(status).font(.caption2).foregroundStyle(failed ? Color.red : Color.secondary)
                     .contentTransition(.opacity)
@@ -61,7 +70,22 @@ struct MessageView: View, Equatable {
             ForEach(message.parts) { part in
                 Group {
                     switch part {
-                    case .text(_, let text): MarkdownText(text: text)
+                    case .text(_, let text):
+                        // A reply is many parts, tool calls among them; the
+                        // menu belongs to the one piece of prose held.
+                        MarkdownText(text: text)
+                            .contentShape(
+                                .contextMenuPreview, RoundedRectangle(cornerRadius: 14, style: .continuous)
+                            )
+                            .contextMenu {
+                                Button("Copy", systemImage: "doc.on.doc") {
+                                    UIPasteboard.general.string = text
+                                }
+                                Button("Select text", systemImage: "selection.pin.in.out") {
+                                    selecting = SelectableText(text: text)
+                                }
+                                ShareLink(item: text)
+                            }
                     case .thought(_, let text): ThoughtView(text: text)
                     case .tool(let call): ToolCallView(call: call)
                     case .plan(_, let entries): PlanView(entries: entries)
@@ -97,13 +121,20 @@ struct MarkdownText: View, Equatable {
             ForEach(Array(Self.parsed(text).enumerated()), id: \.offset) { _, block in
                 if block.isCode {
                     ScrollView(.horizontal, showsIndicators: false) {
-                        Text(block.text).font(.callout.monospaced()).textSelection(.enabled)
+                        Text(block.text).font(.callout.monospaced())
                     }
                     .holdsDrawers()
                     .padding(12)
                     .background(Theme.surface, in: RoundedRectangle(cornerRadius: 12, style: .continuous))
+                    .contextMenu {
+                        Button("Copy code", systemImage: "doc.on.doc") {
+                            UIPasteboard.general.string = block.text
+                        }
+                    }
                 } else {
-                    Text(block.styled).textSelection(.enabled)
+                    // Not selectable in place: a selectable text takes the
+                    // taps meant for its links. The menu offers selection.
+                    Text(block.styled)
                 }
             }
         }
@@ -168,6 +199,30 @@ struct MarkdownText: View, Equatable {
         }
         flush()
         return blocks.map { (text: $0.0, isCode: $0.1) }
+    }
+}
+
+struct SelectableText: Identifiable {
+    let id = UUID()
+    let text: String
+}
+
+/// A message's text on a sheet, where any part of it can be selected.
+struct SelectTextView: View {
+    let text: String
+    @Environment(\.dismiss) private var dismiss
+
+    var body: some View {
+        NavigationStack {
+            CodeTextView(text: .constant(text), editable: false, monospaced: false)
+                .background(Theme.canvas.ignoresSafeArea())
+                .navigationTitle("Select text")
+                .navigationBarTitleDisplayMode(.inline)
+                .toolbar {
+                    ToolbarItem(placement: .confirmationAction) { Button("Done") { dismiss() } }
+                }
+        }
+        .presentationDetents([.medium, .large])
     }
 }
 

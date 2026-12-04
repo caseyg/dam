@@ -251,13 +251,16 @@ struct MarkdownDocumentView: View, Equatable {
 struct CodeTextView: UIViewRepresentable {
     @Binding var text: String
     let editable: Bool
+    var monospaced = true
 
     func makeCoordinator() -> Coordinator { Coordinator(text: $text) }
 
     func makeUIView(context: Context) -> UITextView {
         let view = UITextView()
-        view.font = UIFontMetrics(forTextStyle: .body)
-            .scaledFont(for: .monospacedSystemFont(ofSize: 14, weight: .regular))
+        view.font = monospaced
+            ? UIFontMetrics(forTextStyle: .body)
+                .scaledFont(for: .monospacedSystemFont(ofSize: 14, weight: .regular))
+            : .preferredFont(forTextStyle: .body)
         view.adjustsFontForContentSizeCategory = true
         view.backgroundColor = .clear
         view.textContainerInset = UIEdgeInsets(top: 16, left: 14, bottom: 24, right: 14)

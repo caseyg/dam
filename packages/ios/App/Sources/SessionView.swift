@@ -28,6 +28,8 @@ struct SessionView: View {
     @State private var shownBanner: StatusBanner.Banner?
     /// How many of the newest messages are drawn.
     @State private var window = SessionView.page
+    /// A link from the conversation, open in the in-app browser.
+    @State private var page: LibraryList.WebPage?
     @FocusState private var composing: Bool
     @Environment(\.scenePhase) private var scenePhase
 
@@ -150,6 +152,22 @@ struct SessionView: View {
             .animation(.smooth(duration: 0.2), value: model.transcript.isEmpty)
             .scrollDismissesKeyboard(.interactively)
             .defaultScrollAnchor(.bottom)
+            // Links open over the conversation, as artifacts do from the
+            // Library. An address with no host is one on this install.
+            .environment(
+                \.openURL,
+                OpenURLAction { url in
+                    let resolved = url.scheme == nil
+                        ? URL(string: url.absoluteString, relativeTo: workspace.host.baseURL)?.absoluteURL
+                        : url
+                    guard let resolved, let scheme = resolved.scheme?.lowercased(),
+                        scheme == "http" || scheme == "https"
+                    else { return .systemAction }
+                    page = LibraryList.WebPage(url: resolved)
+                    return .handled
+                }
+            )
+            .fullScreenCover(item: $page) { SafariView(url: $0.url).ignoresSafeArea() }
             // The view follows new output by its bottom anchor. Only the
             // person's own message moves it, from wherever they had read to.
             .onChange(of: model.transcript.messages.last { $0.role == .user }?.id) {
@@ -159,22 +177,27 @@ struct SessionView: View {
     }
 
     @ViewBuilder private func bubble(_ message: TranscriptMessage) -> some View {
-        let pending = message.role == .user ? model.outboxItem(message.id) : nil
-        MessageView(message: message, outbox: pending, connected: model.phase == .ready)
-            .equatable()
-            .contentShape(Rectangle())
-            .onTapGesture { if pending?.state == .failed { model.retry(message.id) } }
-            .contextMenu {
-                Button("Copy", systemImage: "doc.on.doc") { UIPasteboard.general.string = message.text }
-                if pending?.state == .failed {
-                    Button("Retry", systemImage: "arrow.clockwise") { model.retry(message.id) }
-                }
-                if pending?.state == .failed || pending?.state == .waiting {
-                    Button("Delete", systemImage: "trash", role: .destructive) {
-                        model.discard(message.id)
+        if message.role == .user {
+            let pending = model.outboxItem(message.id)
+            MessageView(message: message, outbox: pending, connected: model.phase == .ready)
+                .equatable()
+                .onTapGesture { if pending?.state == .failed { model.retry(message.id) } }
+                .contextMenu {
+                    Button("Copy", systemImage: "doc.on.doc") { UIPasteboard.general.string = message.text }
+                    if pending?.state == .failed {
+                        Button("Retry", systemImage: "arrow.clockwise") { model.retry(message.id) }
+                    }
+                    if pending?.state == .failed || pending?.state == .waiting {
+                        Button("Delete", systemImage: "trash", role: .destructive) {
+                            model.discard(message.id)
+                        }
                     }
                 }
-            }
+        } else {
+            // A reply carries its own menus, one per piece of prose, and no
+            // tap of its own, which would take the taps meant for its links.
+            MessageView(message: message, connected: model.phase == .ready).equatable()
+        }
     }
 
     @ViewBuilder private var emptyState: some View {
